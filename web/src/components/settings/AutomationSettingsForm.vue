@@ -469,6 +469,56 @@ const ranchFeedStages = [
             到货提醒可单独开启；购买提醒需先打开自动购买。
           </p>
         </section>
+
+        <section class="farm-card rounded-2xl p-4">
+          <div class="mb-4 flex items-start gap-3">
+            <div class="h-9 w-9 flex shrink-0 items-center justify-center rounded-lg bg-orange-50 text-orange-600 dark:bg-orange-900/25 dark:text-orange-400">
+              <span class="i-carbon-repeat text-xl" />
+            </div>
+            <div>
+              <h4 class="text-base text-gray-900 font-bold dark:text-gray-100">
+                以薯换福
+              </h4>
+              <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                自动领种子、分享涨价，并按好友铺子报价出售蜜薯
+              </p>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div class="automation-setting-item">
+              <BaseSwitch v-model="settings.automation.yishu_claim_seed" label="自动领取红薯种子" />
+            </div>
+            <div class="automation-setting-item">
+              <BaseSwitch v-model="settings.automation.yishu_share" label="自动分享铺子（暴击涨价）" />
+            </div>
+            <div class="automation-setting-item">
+              <BaseSwitch v-model="settings.automation.yishu_auto_sell" label="自动比价卖蜜薯" />
+            </div>
+            <div class="automation-setting-item">
+              <BaseSwitch v-model="settings.automation.yishu_claim_commission" label="自动领取收购提成" />
+            </div>
+            <div class="automation-setting-item sm:col-span-2">
+              <BaseSwitch
+                v-model="settings.automation.yishu_sell_fallback_own"
+                label="好友铺子收满时卖给自己"
+                :disabled="!settings.automation.yishu_auto_sell"
+              />
+            </div>
+          </div>
+
+          <div class="mt-3 rounded-lg bg-gray-50 p-3 space-y-3 dark:bg-gray-800/60">
+            <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <BaseInput v-model.number="settings.automation.yishu_scan_friend_limit" class="w-full" label="比价好友数量上限" type="number" min="1" max="200" step="1" />
+              <BaseInput v-model.number="settings.automation.yishu_scan_interval_minutes" class="w-full" label="比价间隔（分钟）" type="number" min="5" max="720" step="5" />
+              <BaseInput v-model.number="settings.automation.yishu_sell_min_count" class="w-full" label="蜜薯达到数量才卖" type="number" min="1" max="10000" step="1" />
+              <BaseInput v-model="settings.automation.yishu_sell_after_time" class="w-full" label="开始售卖时间（HH:MM）" placeholder="留空 = 不限时段" />
+            </div>
+            <p class="text-xs text-gray-500 dark:text-gray-400">
+              出售时间默认 14:00：好友大多已分享、暴击加成齐全，报价更高。比价会逐个查询铺子行情，间隔太短会增加网关请求。
+            </p>
+          </div>
+        </section>
       </div>
     </div>
 

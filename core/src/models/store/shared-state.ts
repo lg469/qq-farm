@@ -78,6 +78,18 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         fertilizer_smart_seconds: 300,
         skip_own_weed_bug: true,
         show_manual_fertilizer: true,
+        // 以薯换福按本项目保守默认：会改状态的自动动作全部关闭，由用户主动开启。
+        yishu_claim_seed: false,
+        yishu_share: false,
+        yishu_auto_sell: false,
+        yishu_claim_commission: false,
+        yishu_sell_fallback_own: false,
+        yishu_scan_friend_limit: 20,
+        // 默认两小时比价一次：cmd 92 逐个查铺子比较重，间隔拉长可以少打网关。
+        yishu_scan_interval_minutes: 120,
+        yishu_sell_min_count: 1,
+        // 默认 14:00 开始卖：这个点好友大多已分享、暴击加成齐全，报价更高；空串 = 不限时段。
+        yishu_sell_after_time: '14:00',
     },
     plantingStrategy: 'max_exp',
     preferredSeedId: 0,
@@ -294,6 +306,31 @@ function cloneAccountConfig(base: Partial<AccountConfig> = DEFAULT_ACCOUNT_CONFI
             automation[key] = [...(srcAutomation[key] ?? automation[key])];
             continue;
         }
+        if (key === 'yishu_scan_friend_limit' && srcAutomation[key] !== undefined) {
+            automation[key] = Math.max(1, Math.min(200, Number.parseInt(String(srcAutomation[key]), 10) || automation[key]));
+            continue;
+        }
+        if (key === 'yishu_scan_interval_minutes' && srcAutomation[key] !== undefined) {
+            automation[key] = Math.max(5, Math.min(720, Number.parseInt(String(srcAutomation[key]), 10) || automation[key]));
+            continue;
+        }
+        if (key === 'yishu_sell_min_count' && srcAutomation[key] !== undefined) {
+            automation[key] = Math.max(1, Math.min(10000, Number.parseInt(String(srcAutomation[key]), 10) || automation[key]));
+            continue;
+        }
+        if (key === 'yishu_sell_after_time' && srcAutomation[key] !== undefined) {
+            // "HH:MM" 是字符串项，走下面的 !!v 会被折成 true，时间闸门直接失效。
+            const raw = String(srcAutomation[key] ?? '').trim();
+            const match = /^(\d{1,2})\s*[:：]\s*(\d{1,2})$/.exec(raw);
+            if (!match) {
+                automation[key] = '';
+            } else {
+                const hh = Math.max(0, Math.min(23, Number(match[1])));
+                const mm = Math.max(0, Math.min(59, Number(match[2])));
+                automation[key] = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+            }
+            continue;
+        }
         if (srcAutomation[key] !== undefined) (automation as any)[key] = (srcAutomation as any)[key];
     }
 
@@ -370,6 +407,23 @@ function normalizeAccountConfig(input: unknown, fallback: AccountConfig = accoun
                 (cfg.automation as any)[k] = normalizeRanchSetting(k, v);
             } else if (k === 'fertilizer_smart_seconds') {
                 cfg.automation.fertilizer_smart_seconds = Math.max(30, Math.min(3600, Number(v) || 300));
+            } else if (k === 'yishu_scan_friend_limit') {
+                (cfg.automation as any)[k] = Math.max(1, Math.min(200, Number.parseInt(String(v), 10) || 20));
+            } else if (k === 'yishu_scan_interval_minutes') {
+                (cfg.automation as any)[k] = Math.max(5, Math.min(720, Number.parseInt(String(v), 10) || 120));
+            } else if (k === 'yishu_sell_min_count') {
+                (cfg.automation as any)[k] = Math.max(1, Math.min(10000, Number.parseInt(String(v), 10) || 1));
+            } else if (k === 'yishu_sell_after_time') {
+                // "HH:MM" 是字符串项，走下面的 !!v 会被折成 true，时间闸门直接失效。
+                const raw = String(v ?? '').trim();
+                const match = /^(\d{1,2})\s*[:：]\s*(\d{1,2})$/.exec(raw);
+                if (!match) {
+                    (cfg.automation as any)[k] = '';
+                } else {
+                    const hh = Math.max(0, Math.min(23, Number(match[1])));
+                    const mm = Math.max(0, Math.min(59, Number(match[2])));
+                    (cfg.automation as any)[k] = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+                }
             } else {
                 (cfg.automation as any)[k] = !!v;
             }

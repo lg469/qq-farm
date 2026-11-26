@@ -19,7 +19,7 @@ const emit = defineEmits<{
 const accountStore = useAccountStore()
 const activityStore = useActivityCenterStore()
 const { currentAccountId } = storeToRefs(accountStore)
-const { activities: farmActivities, season, shop, solarTerms, constellation, qixi, qingMei, charity, weather, loading: farmLoading, error: farmError, loadedAccountId: farmLoadedAccountId, serverClockOffset: farmClockOffset } = storeToRefs(activityStore)
+const { activities: farmActivities, season, shop, solarTerms, constellation, qixi, qingMei, charity, weather, yishuHuanfu, loading: farmLoading, error: farmError, loadedAccountId: farmLoadedAccountId, serverClockOffset: farmClockOffset } = storeToRefs(activityStore)
 const { serverNow: farmNow } = useActivityClock()
 const ranchDirectory = ref<ActivityDirectoryItemDto[]>([])
 const ranchLoading = ref(false)
@@ -109,6 +109,18 @@ const displayActivities = computed<ActivityDirectoryItemDto[]>(() => {
       gameplayKey: 'weather',
       gameplayTargets: ['weather'],
       detailTarget: 'weather',
+    })
+  }
+  if (yishuHuanfu.value) {
+    appendDetailEntry({
+      id: yishuHuanfu.value.groupId || yishuHuanfu.value.activityId,
+      activityIds: [yishuHuanfu.value.groupId, yishuHuanfu.value.activityId, '2026111709'].filter(Boolean),
+      name: yishuHuanfu.value.name,
+      startTime: yishuHuanfu.value.startTime,
+      endTime: yishuHuanfu.value.endTime,
+      gameplayKey: 'yishuhuanfu',
+      gameplayTargets: ['yishuhuanfu'],
+      detailTarget: 'yishuhuanfu',
     })
   }
 
@@ -275,6 +287,8 @@ function activityIconSrc(activity: ActivityDirectoryItemDto) {
     return '/activity-assets/pet-diary/S3Open_dog_1.png'
   if (activity.gameplayKey === 'milk')
     return '/activity-assets/milk-tea/logo.png'
+  if (activity.gameplayKey === 'yishuhuanfu')
+    return '/activity-assets/yishuhuanfu/icon.svg'
   if (activity.gameplayKey === 'wish' || activity.gameplayKey === 'happy')
     return `/activity-assets/autumn/${activity.gameplayKey}.png`
   return ''

@@ -58,6 +58,9 @@ cleanup.bat
 protocol-captures/
 /docs/performance-analysis/
 
+# Local WorkBuddy workspace data
+/.workbuddy/
+
 /runtime/
 /releases/
 /packages/*/dist/

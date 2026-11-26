@@ -2,8 +2,8 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import api from '@/api'
 
-export type ActivityTabKey = 'travel' | 'constellation' | 'shop' | 'solar' | 'qixi' | 'qingmei' | 'charity' | 'weather' | 'pet' | 'wish' | 'happy' | 'milk' | 'muge'
-export type ActivityGameplayKey = 'stellar' | 'qixi' | 'qingmei' | 'charity' | 'weather' | 'pet' | 'wish' | 'happy' | 'milk' | 'muge'
+export type ActivityTabKey = 'travel' | 'constellation' | 'shop' | 'solar' | 'qixi' | 'qingmei' | 'charity' | 'weather' | 'pet' | 'wish' | 'happy' | 'milk' | 'muge' | 'yishuhuanfu'
+export type ActivityGameplayKey = 'stellar' | 'qixi' | 'qingmei' | 'charity' | 'weather' | 'pet' | 'wish' | 'happy' | 'milk' | 'muge' | 'yishuhuanfu'
 export type ActivityVariant = 'blue' | 'violet' | 'gold' | 'green'
 export type ActivityRecord = Record<string, unknown>
 
@@ -492,6 +492,15 @@ export interface CharityRedFlowerActivityDto {
   }
 }
 
+export interface YishuHuanfuSummaryDto {
+  groupId: string
+  activityId: string
+  name: string
+  startTime: number | null
+  endTime: number | null
+  active: boolean
+}
+
 export interface ActivityCenterSnapshotDto {
   serverTime: number | null
   activities: ActivityDirectoryItemDto[]
@@ -503,6 +512,7 @@ export interface ActivityCenterSnapshotDto {
   qingMei: QingMeiActivityDto | null
   charity: CharityRedFlowerActivityDto | null
   weather: WeatherActivityDto | null
+  yishuHuanfu: YishuHuanfuSummaryDto | null
   actions: ActivityActionsDto
 }
 
@@ -895,13 +905,13 @@ function normalizeSolarTerms(value: unknown): SolarTermsDto | null {
 export function normalizeActivityDirectory(value: unknown): ActivityDirectoryItemDto[] {
   return records(value).map((entry) => {
     const detailTarget = text(entry.detailTarget, entry.detail_target)
-    const normalizedDetailTarget = ['travel', 'constellation', 'shop', 'solar', 'qixi', 'qingmei', 'charity', 'weather', 'pet', 'wish', 'happy', 'milk', 'muge'].includes(detailTarget)
+    const normalizedDetailTarget = ['travel', 'constellation', 'shop', 'solar', 'qixi', 'qingmei', 'charity', 'weather', 'pet', 'wish', 'happy', 'milk', 'muge', 'yishuhuanfu'].includes(detailTarget)
       ? detailTarget as ActivityTabKey
       : null
     const gameplayKey = text(entry.gameplayKey, entry.gameplay_key)
     const rawGameplayTargets = first(entry.gameplayTargets, entry.gameplay_targets)
     const gameplayTargets = Array.isArray(rawGameplayTargets)
-      ? rawGameplayTargets.map(value => text(value)).filter((value): value is ActivityTabKey => ['travel', 'constellation', 'shop', 'solar', 'qixi', 'qingmei', 'charity', 'weather', 'pet', 'wish', 'happy', 'milk', 'muge'].includes(value))
+      ? rawGameplayTargets.map(value => text(value)).filter((value): value is ActivityTabKey => ['travel', 'constellation', 'shop', 'solar', 'qixi', 'qingmei', 'charity', 'weather', 'pet', 'wish', 'happy', 'milk', 'muge', 'yishuhuanfu'].includes(value))
       : []
     const id = text(entry.id, entry.activityId, entry.activity_id)
     const rawActivityIds = first(entry.activityIds, entry.activity_ids)
@@ -933,7 +943,9 @@ export function normalizeActivityDirectory(value: unknown): ActivityDirectoryIte
                       ? 'qingmei' as const
                       : gameplayKey === 'qixi' || normalizedDetailTarget === 'qixi'
                         ? 'qixi' as const
-                        : gameplayKey === 'stellar' || normalizedDetailTarget
+                        : gameplayKey === 'yishuhuanfu' || normalizedDetailTarget === 'yishuhuanfu'
+                          ? 'yishuhuanfu' as const
+                          : gameplayKey === 'stellar' || normalizedDetailTarget
                           ? 'stellar' as const
                           : null,
       gameplayTargets: gameplayTargets.length > 0 ? gameplayTargets : normalizedDetailTarget ? [normalizedDetailTarget] : [],
@@ -1535,6 +1547,18 @@ function normalizeAction(actions: ActivityRecord, capabilities: ActivityRecord, 
   }
 }
 
+function normalizeYishuHuanfu(value: unknown): YishuHuanfuSummaryDto | null {
+  if (!isRecord(value)) return null
+  return {
+    groupId: text(value.groupId, value.group_id),
+    activityId: text(value.activityId, value.activity_id),
+    name: text(value.name, '以薯换福'),
+    startTime: toMilliseconds(first(value.startTime, value.start_time)),
+    endTime: toMilliseconds(first(value.endTime, value.end_time)),
+    active: bool(value.active),
+  }
+}
+
 export function normalizeActivitySnapshot(value: unknown): ActivityCenterSnapshotDto {
   const envelope = record(value)
   const root = record(first(envelope.snapshot, envelope.data, value))
@@ -1553,6 +1577,7 @@ export function normalizeActivitySnapshot(value: unknown): ActivityCenterSnapsho
     qingMei: normalizeQingMei(first(root.qingMei, root.qingmei, root.qing_mei)),
     charity: normalizeCharityRedFlower(first(root.charity, root.charityRedFlower, root.charity_red_flower)),
     weather: normalizeWeather(first(root.weather, root.weatherActivity, root.weather_activity)),
+    yishuHuanfu: normalizeYishuHuanfu(first(root.yishuHuanfu, root.yishuhuanfu, root.yishu_huanfu)),
     actions: {
       claimPass: normalizeAction(actionsRaw, capabilitiesRaw, ['claimPass', 'passClaim', 'pass_claim']),
       lightConstellation: normalizeAction(actionsRaw, capabilitiesRaw, ['lightConstellation', 'constellationLight', 'constellation_light']),
@@ -1731,6 +1756,7 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
     const value = snapshot.value.weather
     return value ? { ...value, friends: weatherFriends.value } : null
   })
+  const yishuHuanfu = computed<YishuHuanfuSummaryDto | null>(() => snapshot.value.yishuHuanfu)
   const actions = computed(() => snapshot.value.actions)
   const serverNow = computed(() => Date.now() + serverClockOffset.value)
   const tabBadges = computed<Partial<Record<ActivityTabKey, boolean>>>(() => ({
@@ -2165,6 +2191,7 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
     qingMei,
     charity,
     weather,
+    yishuHuanfu,
     weatherFriends,
     weatherFriendsLoading,
     weatherFriendInspectingGid,
