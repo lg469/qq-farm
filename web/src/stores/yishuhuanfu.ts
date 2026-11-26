@@ -52,10 +52,8 @@ export interface YshfFriendShop {
   quotaUsed: string
   canSell: boolean | null
   unlimited: boolean
-  /** 铺子来源：own=本人 / friend=本账号好友 / panel=其它账号好友 / manual=手填 GID。 */
+  /** 铺子来源：own=本人 / friend=本账号好友 / manual=手填 GID。 */
   via?: string
-  /** 来源账号名（via=panel 时用于标注其它号好友）。 */
-  panelAccount?: string
 }
 
 export interface YshfRecord {
@@ -497,7 +495,7 @@ export const useYishuHuanfuStore = defineStore('yishuhuanfu', () => {
           quotaUsed: text(entry.quotaUsed, entry.quota_used),
           canSell: entry.canSell === undefined || entry.canSell === null ? null : bool(entry.canSell, entry.can_sell),
           unlimited: bool(entry.unlimited) || bool(entry.own),
-          via: text(entry.via), panelAccount: text(entry.panelAccount, entry.panel_account),
+          via: text(entry.via),
         }
       })
       friendScanAt.value = finiteNumber(payload.scannedAt ?? payload.scanned_at) || Date.now()

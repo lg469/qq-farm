@@ -72,8 +72,6 @@ function shopLabel(entry: YshfFriendShop): string {
     return '我的铺子'
   if (entry.name)
     return entry.name
-  if (entry.via === 'panel' && entry.panelAccount)
-    return `${entry.panelAccount}的好友`
   return `铺子 ${entry.gid}`
 }
 
@@ -215,7 +213,7 @@ function submitExchange(index: number) {
           </span>
           <span class="yishu-shop__name">
             <b>{{ shopLabel(shopEntry) }}</b>
-            <small>{{ shopEntry.via === 'friend' ? '好友' : shopEntry.via === 'panel' ? '其它账号好友' : shopEntry.own ? '本人' : '知道 GID' }}</small>
+            <small>{{ shopEntry.via === 'friend' ? '好友' : shopEntry.own ? '本人' : '知道 GID' }}</small>
           </span>
           <span class="yishu-shop__price">
             <b>{{ amount(shopEntry.totalPrice) }}</b>

@@ -176,25 +176,25 @@ test('queryShopQuote uses friendGid and keeps the quote shape for rendering', as
   assert.equal(await store.queryShopQuote('1001', 'abc'), null)
 })
 
-test('friend scan keeps panel-source tags and shows backend message', async () => {
+test('friend scan keeps source tags and shows backend message', async () => {
   const store = freshStore()
   shopsPayload = [
     { gid: '1', name: '我的铺子', own: true, via: 'own', price: '100', bonus: '20', totalPrice: '120', quota: '8000', unlimited: true },
-    { gid: '2', name: '', via: 'panel', panelAccount: '另一个号', price: '90', bonus: '66', totalPrice: '156', quota: '8000', quotaCap: '8000' },
+    { gid: '2', name: '好友铺子', via: 'friend', price: '90', bonus: '66', totalPrice: '156', quota: '8000', quotaCap: '8000' },
   ]
   // 桩件里注入 message 验证提示文案来自后端。
   const originalGet = api.get
   api.get = async (url, config) => {
     const res = await originalGet(url, config)
     if (url.endsWith('/friends') && res.data?.ok)
-      res.data.data.message = '已扫描 2 个铺子（含其它账号好友 1 个）'
+      res.data.data.message = '已扫描 2 个铺子，最高收购价 156'
     return res
   }
   try {
     assert.equal(await store.scanFriendShops('1001'), true)
-    assert.equal(store.friendShops[1].via, 'panel')
-    assert.equal(store.friendShops[1].panelAccount, '另一个号')
-    assert.match(store.notes.friends, /其它账号好友/)
+    assert.equal(store.friendShops[1].via, 'friend')
+    assert.equal(store.friendShops[1].panelAccount, undefined)
+    assert.match(store.notes.friends, /最高收购价/)
   } finally { api.get = originalGet }
 })
 

@@ -66,7 +66,7 @@ const AUTO_BALANCE_STALE_MAX_MS = 60 * 60 * 1000;
 
 /** 好友比价结果缓存时间：cmd 92 是实时行情，短缓存只为防连点刷屏。 */
 const FRIEND_SCAN_TTL_MS = 3 * 60 * 1000;
-// 候选池现在是「本账号好友 + 面板其它账号好友」，上限放宽到 200；超出时按轮换窗口扫。
+// 候选池只有本账号好友和自己的铺子；超过单轮上限时按轮换窗口分批扫。
 const FRIEND_SCAN_DEFAULT_LIMIT = 60;
 const FRIEND_SCAN_MAX_LIMIT = 200;
 const FRIEND_SCAN_CONCURRENCY = 4;
@@ -111,8 +111,6 @@ function createYishuHuanfuActivityService(deps: any) {
         getUserState,
         // 好友列表默认懒加载，测试可注入桩函数，避免拉起真实的网关请求。
         getAllFriends: getAllFriendsDep,
-        // 面板其它账号的好友同样可注入，测试不必读写磁盘存档。
-        getPanelFriendGids: getPanelFriendGidsDep,
     } = deps;
 
     // 状态槽 130 的 4 号子槽只保留最近一次动作，不能用它判断“今天是否已领”，
@@ -120,7 +118,7 @@ function createYishuHuanfuActivityService(deps: any) {
     let seedClaimedDateKey = '';
     let sharedDateKey = '';
     let friendScanCache: { at: number; data: any } | null = null;
-    // 候选池（本账号好友 + 面板其它账号好友）超过单轮上限时的轮换游标。
+    // 候选池（本账号好友）超过单轮上限时的轮换游标。
     let friendScanRotation = 0;
     // 背包读取失败时保留原因，随快照一起下发，前端可以显示“余额未知”的具体理由。
     let lastBalanceError = '';
@@ -150,84 +148,6 @@ function createYishuHuanfuActivityService(deps: any) {
             body,
         );
         return types.GetGroupReply.decode(replyBody);
-    }
-
-    /**
-     * 面板里所有账号的「已知好友 GID」。每个账号的 worker 同步好友列表时会把它落盘到
-     * `known_friend_gids/<accountId>.json`（worker-manager 的 known_friend_gids_sync），
-     * 这里把目录里所有账号的文件并起来，比价候选池就不再只有当前账号的好友。
-     *
-     * 蜜薯能卖给任何开着铺子的人，非好友也收，所以候选池越大越容易挑到当日最高价。
-     * 读不到（文件缺失 / 存档损坏）只当没有，不影响本账号好友。
-     */
-    function collectPanelFriendGids(): Array<{ gid: string; accountName: string }> {
-        if (typeof getPanelFriendGidsDep === 'function') {
-            const injected = getPanelFriendGidsDep();
-            if (Array.isArray(injected)) {
-                const result: Array<{ gid: string; accountName: string }> = [];
-                const seen = new Set<string>();
-                for (const raw of injected) {
-                    const gid = int64String(raw?.gid);
-                    if (!gid || gid === '0' || !/^\d+$/.test(gid) || seen.has(gid)) continue;
-                    seen.add(gid);
-                    result.push({ gid, accountName: String(raw?.accountName || '') });
-                }
-                return result;
-            }
-        }
-        const result: Array<{ gid: string; accountName: string }> = [];
-        const seen = new Set<string>();
-        try {
-            // 本文件在 services/activity-center/ 下，store 在 models/ 下，要退两级；
-            // 写成 '../models/store' 会指向不存在的 services/models/store，require 抛错被
-            // 下面的 catch 吞掉，面板好友池就永远为空（只剩本账号好友）。
-            const store = require('../../models/store');
-            const { listAllKnownFriendGidsCaches, readKnownFriendGidsCache } = require('../../models/store/gid-cache');
-            const listed = store?.getAccounts?.();
-            const accounts = Array.isArray(listed?.accounts) ? listed.accounts : [];
-            const namesById = new Map<string, string>();
-            for (const account of accounts) {
-                const accountId = String(account?.id || '');
-                if (accountId)
-                    namesById.set(accountId, String(account?.name || account?.nick || accountId));
-            }
-
-            // 以缓存目录为准扫描所有 <accountId>.json：面板可能只挂一个账号，
-            // 但历史账号落盘的文件同样有比价价值。按账号列表读会漏掉这些文件。
-            const caches = typeof listAllKnownFriendGidsCaches === 'function'
-                ? listAllKnownFriendGidsCaches()
-                : [];
-            for (const cache of caches) {
-                const accountId = String(cache?.accountId || '');
-                if (!accountId || !Array.isArray(cache?.gids)) continue;
-                const accountName = namesById.get(accountId) || `账号${accountId}`;
-                for (const raw of cache.gids) {
-                    const gid = int64String(raw);
-                    if (!gid || gid === '0' || !/^\d+$/.test(gid) || seen.has(gid)) continue;
-                    seen.add(gid);
-                    result.push({ gid, accountName });
-                }
-            }
-            // 兼容旧版本：若目录扫描函数缺失，退回按账号列表逐个读。
-            if (caches.length === 0 && typeof readKnownFriendGidsCache === 'function') {
-                for (const account of accounts) {
-                    const accountId = String(account?.id || '');
-                    if (!accountId) continue;
-                    const gids = readKnownFriendGidsCache(accountId);
-                    if (!Array.isArray(gids)) continue;
-                    const accountName = namesById.get(accountId) || `账号${accountId}`;
-                    for (const raw of gids) {
-                        const gid = int64String(raw);
-                        if (!gid || gid === '0' || !/^\d+$/.test(gid) || seen.has(gid)) continue;
-                        seen.add(gid);
-                        result.push({ gid, accountName });
-                    }
-                }
-            }
-        } catch {
-            // 读不到面板账号存档不是错误：退回只用本账号好友。
-        }
-        return result;
     }
 
     /**
@@ -688,8 +608,6 @@ function createYishuHuanfuActivityService(deps: any) {
             friendListError = error?.message || '好友列表获取失败';
         }
 
-        const panelFriends = collectPanelFriendGids();
-
         const targets: any[] = [];
         const seen = new Set<string>();
         if (own) {
@@ -707,24 +625,6 @@ function createYishuHuanfuActivityService(deps: any) {
                 avatar: friend?.avatar_url || '',
                 level: int64String(friend?.level),
                 via: 'friend',
-            });
-        }
-        // 面板里其它账号的好友同样并进来：蜜薯能卖给任何开着铺子的人，
-        // 不限于本账号好友，候选池越大越容易挑到当日最高价。
-        let panelCount = 0;
-        for (const entry of panelFriends) {
-            if (seen.has(entry.gid)) continue;
-            seen.add(entry.gid);
-            panelCount += 1;
-            targets.push({
-                gid: entry.gid,
-                own: false,
-                // 名字靠 cmd 92 回包里的铺主信息补，界面没有名字时会退化成显示 GID。
-                name: '',
-                avatar: '',
-                level: '0',
-                via: 'panel',
-                panelAccount: entry.accountName,
             });
         }
         const slice = takeScanWindow(targets, limit, !!own);
@@ -745,8 +645,8 @@ function createYishuHuanfuActivityService(deps: any) {
                 const quotedOwner = result.value.shop;
                 shops.push({
                     ...entry,
-                    // 其它账号好友在这里没有本地名字：cmd 92 回包自带铺主昵称 / 头像 / 等级，
-                    // 用它补齐，界面上就不用只显示一串 GID。
+                    // 好友列表没带名字时用 cmd 92 回包的铺主信息补齐，
+                    // 避免界面上只显示一串 GID。
                     name: entry.name || quotedOwner?.name || '',
                     avatar: entry.avatar || quotedOwner?.avatar || '',
                     level: entry.level && entry.level !== '0' ? entry.level : (quotedOwner?.level || '0'),
@@ -777,9 +677,8 @@ function createYishuHuanfuActivityService(deps: any) {
             ownShop: shops.find(entry => entry.own) || null,
             scanned: slice.length,
             failed,
-            // 候选池 = 本账号好友 + 面板里其它账号的已知好友（去重后）。
+            // 候选池 = 本账号好友（去重后，不含自己的铺子）。
             friendCount: targets.length - (own ? 1 : 0),
-            panelFriendCount: panelCount,
             candidateCount: targets.length - (own ? 1 : 0),
             // 候选池超过本轮上限时按轮换窗口扫，这里告诉界面还有多少没轮到。
             pendingCount: Math.max(0, targets.length - (own ? 1 : 0) - slice.filter(entry => !entry.own).length),
@@ -787,8 +686,7 @@ function createYishuHuanfuActivityService(deps: any) {
             friendListError,
             message: shops.length === 0
                 ? (friendListError || '没有可查询的铺子')
-                : `已扫描 ${shops.length} 个铺子${panelCount ? `（含其它账号好友 ${panelCount} 个）` : ''}，`
-                    + `最高收购价 ${shops[0].totalPrice}`,
+                : `已扫描 ${shops.length} 个铺子，最高收购价 ${shops[0].totalPrice}`,
             errorMessage: failureMessage,
             cached: false,
             scannedAt: now,
