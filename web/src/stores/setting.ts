@@ -73,6 +73,8 @@ export interface AutomationConfig {
   yishu_auto_sell?: boolean
   yishu_claim_commission?: boolean
   yishu_sell_fallback_own?: boolean
+  /** 以薯换福：只让本账号好友的铺子参与比价与自动卖薯（默认开）。 */
+  yishu_friends_only?: boolean
   yishu_scan_friend_limit?: number
   yishu_scan_interval_minutes?: number
   yishu_sell_min_count?: number

@@ -495,6 +495,12 @@ const ranchFeedStages = [
             <div class="automation-setting-item">
               <BaseSwitch v-model="settings.automation.yishu_auto_sell" label="自动比价卖蜜薯" />
             </div>
+            <div class="automation-setting-item sm:col-span-2">
+              <BaseSwitch
+                v-model="settings.automation.yishu_friends_only"
+                label="只让好友铺子参与比价与自动卖薯"
+              />
+            </div>
             <div class="automation-setting-item">
               <BaseSwitch v-model="settings.automation.yishu_claim_commission" label="自动领取收购提成" />
             </div>
@@ -516,6 +522,7 @@ const ranchFeedStages = [
             </div>
             <p class="text-xs text-gray-500 dark:text-gray-400">
               出售时间默认 14:00：好友大多已分享、暴击加成齐全，报价更高。比价会逐个查询铺子行情，间隔太短会增加网关请求。
+              默认只让本账号好友的铺子参与比价与卖薯；关闭「只让好友铺子参与」后，面板里其它账号当天分享过的铺子也会一并参与（多小号互卖时用，界面上会混进非好友账号）。
             </p>
           </div>
         </section>

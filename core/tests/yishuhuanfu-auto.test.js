@@ -285,7 +285,7 @@ test('friend price scan is throttled by the configured interval', async () => {
     assert.equal(harness.calls.filter(entry => entry[0] === 'scanFriends').length, 1);
     // 自动卖薯至少扫 50 家（配置 20 会被抬到下限 50），
     // 否则候选池超过 20 家时，窗口外的最优价永远轮不到。
-    assert.deepEqual(harness.calls.find(entry => entry[0] === 'scanFriends')[1], { limit: 50, force: true });
+    assert.deepEqual(harness.calls.find(entry => entry[0] === 'scanFriends')[1], { limit: 50, force: true, friendsOnly: true });
 });
 
 test('auto sell scans the whole pool so the best price outside the manual limit wins', async () => {
@@ -310,6 +310,20 @@ test('auto sell scans the whole pool so the best price outside the manual limit 
     assert.ok(harness.logs.some(entry => entry.message.includes('凉柚与歌') && entry.message.includes('372')));
     // 比价明细日志要能看出候选池排名，便于线上排查「为什么选这家」。
     assert.ok(harness.logs.some(entry => entry.message.includes('以薯换福比价：候选池') && entry.message.includes('凉柚与歌:372')));
+});
+
+test('auto sell lets panel accounts join when the friends-only switch is off', async () => {
+    const harness = createHarness({
+        snapshot: makeSnapshot({ sweetPotatoBalance: '40' }),
+        // 桩按后端行为给的是已排序列表：面板账号 2002 报价更高，排在前面。
+        shops: [makeShop({ gid: '2002', quota: '1000', totalPrice: '400' }), makeShop({ gid: '1001', quota: '1000' })],
+    });
+
+    await harness.automation.runYishuAutomation({ ...ALL_ON, yishu_friends_only: false });
+
+    // 开关关掉后候选池要放开给面板账号，否则高价铺子永远轮不到。
+    assert.equal(harness.calls.find(entry => entry[0] === 'scanFriends')[1].friendsOnly, false);
+    assert.equal(harness.sells()[0][1], '2002');
 });
 
 test('an inactive activity window stops the whole round', async () => {

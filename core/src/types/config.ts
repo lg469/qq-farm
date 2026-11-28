@@ -54,6 +54,12 @@ export interface AutomationConfig extends RanchAutomationConfig {
   yishu_claim_commission: boolean;
   /** 好友铺子当天都收满时，把剩下的卖给自己铺子。 */
   yishu_sell_fallback_own: boolean;
+  /**
+   * 只有本账号好友的铺子参与比价与自动卖薯（默认开）。
+   * 关闭后面板里其它账号当天分享过的铺子也一并参与——多小号互助时省事，
+   * 但界面上的「好友铺子」会混进非好友账号。
+   */
+  yishu_friends_only: boolean;
   /** 每次比价扫描的好友数量上限，好友越多单轮读请求越多。 */
   yishu_scan_friend_limit: number;
   /** 两次比价之间的最小间隔（分钟），间隔内复用上一轮结果。 */

@@ -132,7 +132,7 @@ function createYishuAutomation(deps: {
     // 跳过原因按服务端日期去重：10 分钟一轮若每轮都记一行「今天已经领过」，日志会被刷满。
     const skipLoggedOn = new Map<string, string>();
     // 比价结果按「好友数上限 + 配置间隔」复用，避免每轮都把好友扫一遍。
-    let scanCache: { at: number; limit: number; shops: any[] } | null = null;
+    let scanCache: { at: number; limit: number; friendsOnly: boolean; shops: any[] } | null = null;
     // 「已分享但标识没落盘」的补标识尝试，每天只做一次：
     // 万一服务端那天就是不下发 shop_ref，不该每轮都白打一次网关。
     let keyRecoveryDateKey = '';
@@ -160,13 +160,16 @@ function createYishuAutomation(deps: {
      * 好友铺子比价（cmd 92）。返回按成交价（基础价 + 加成）降序的铺子列表，
      * 里面也包含自己的铺子——「好友都收满就卖自己」是同一个贪心循环的尾部。
      */
-    async function rankedShops(limit: number, intervalMinutes: number): Promise<any[]> {
+    async function rankedShops(limit: number, intervalMinutes: number, friendsOnly: boolean): Promise<any[]> {
         const now = Date.now();
-        if (scanCache && scanCache.limit === limit && now - scanCache.at < intervalMinutes * 60 * 1000)
+        if (scanCache
+            && scanCache.limit === limit
+            && scanCache.friendsOnly === friendsOnly
+            && now - scanCache.at < intervalMinutes * 60 * 1000)
             return scanCache.shops;
-        const result = await scanFriends({ limit, force: true });
+        const result = await scanFriends({ limit, force: true, friendsOnly });
         const shops = Array.isArray(result?.shops) ? result.shops : [];
-        scanCache = { at: now, limit, shops };
+        scanCache = { at: now, limit, friendsOnly, shops };
         // 打印候选池与排名前几，线上能直接看出「为什么选了这家」，
         // 而不是只看到最终卖了谁。
         const top = shops.slice(0, 5).map((shop: any) => `${shop.own ? '自己' : (shop.name || shop.gid)}:${shop.totalPrice}`).join(' > ');
@@ -192,6 +195,7 @@ function createYishuAutomation(deps: {
         scanIntervalMinutes: number;
         sellMinCount: number;
         fallbackOwn: boolean;
+        friendsOnly: boolean;
     }): Promise<void> {
         const bag = readSweetPotatoCount(snapshot);
         if (!bag.known) {
@@ -216,7 +220,7 @@ function createYishuAutomation(deps: {
 
         let shops: any[];
         try {
-            shops = await rankedShops(options.friendLimit, options.scanIntervalMinutes);
+            shops = await rankedShops(options.friendLimit, options.scanIntervalMinutes, options.friendsOnly);
         }
         catch (e: any) {
             failed('scan', `好友铺子比价失败: ${e?.message || e}`);
@@ -414,6 +418,8 @@ function createYishuAutomation(deps: {
                 scanIntervalMinutes: toInt(automation.yishu_scan_interval_minutes, DEFAULT_SCAN_INTERVAL_MINUTES, 5, 720),
                 sellMinCount: toInt(automation.yishu_sell_min_count, DEFAULT_SELL_MIN_COUNT, 1, 10000),
                 fallbackOwn: automation.yishu_sell_fallback_own !== false,
+                // 默认只卖进本账号好友的铺子；关掉开关后，面板其它账号的铺子也参与比价与卖薯。
+                friendsOnly: automation.yishu_friends_only !== false,
             });
         }
 

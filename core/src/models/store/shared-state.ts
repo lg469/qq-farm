@@ -87,6 +87,9 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         yishu_auto_sell: false,
         yishu_claim_commission: false,
         yishu_sell_fallback_own: false,
+        // 只让本账号好友的铺子参与比价与自动卖薯：面板里其它账号就算分享了，
+        // 也不该悄悄出现在「好友铺子」列表里；需要多小号互卖时再关掉这一项。
+        yishu_friends_only: true,
         // 单轮最多扫 50 家：面板账号分享的铺子通常不多，但真实好友池可能更大，
         // 20 家容易把最高价挡在窗口外（参考项目曾出现「有 372 的铺子却卖了 299」）。
         yishu_scan_friend_limit: 50,
@@ -297,6 +300,22 @@ function normalizeIntervals(intervals: Partial<IntervalConfig> | undefined): Int
     } as IntervalConfig;
 }
 
+/**
+ * 以薯换福的布尔开关容错解析。
+ * 存档/手写配置里可能是字符串 "false"、"0"、"off"，走通用的 !!value 会被折成 true，
+ * 结果「只让好友参与」的开关永远是开的，关不掉。
+ */
+function parseYishuSwitch(value: unknown, fallback: boolean): boolean {
+    if (value === undefined || value === null || value === '') return fallback;
+    if (typeof value === 'string') {
+        const text = value.trim().toLowerCase();
+        if (['false', '0', 'off', 'no', 'n', '否', '关闭'].includes(text)) return false;
+        if (['true', '1', 'on', 'yes', 'y', '是', '开启'].includes(text)) return true;
+        return fallback;
+    }
+    return Boolean(value);
+}
+
 function cloneAccountConfig(base: Partial<AccountConfig> = DEFAULT_ACCOUNT_CONFIG): AccountConfig {
     const srcAutomation = (base && base.automation && typeof base.automation === 'object')
         ? migrateRanchMarketAutomation(base.automation)
@@ -309,6 +328,10 @@ function cloneAccountConfig(base: Partial<AccountConfig> = DEFAULT_ACCOUNT_CONFI
         }
         if (key === 'ranch_coop_cub_priority' || key === 'ranch_shed_cub_priority') {
             automation[key] = [...(srcAutomation[key] ?? automation[key])];
+            continue;
+        }
+        if (key === 'yishu_friends_only' && srcAutomation[key] !== undefined) {
+            automation[key] = parseYishuSwitch(srcAutomation[key], automation[key]);
             continue;
         }
         if (key === 'yishu_scan_friend_limit' && srcAutomation[key] !== undefined) {
@@ -412,6 +435,8 @@ function normalizeAccountConfig(input: unknown, fallback: AccountConfig = accoun
                 (cfg.automation as any)[k] = normalizeRanchSetting(k, v);
             } else if (k === 'fertilizer_smart_seconds') {
                 cfg.automation.fertilizer_smart_seconds = Math.max(30, Math.min(3600, Number(v) || 300));
+            } else if (k === 'yishu_friends_only') {
+                (cfg.automation as any)[k] = parseYishuSwitch(v, cfg.automation.yishu_friends_only);
             } else if (k === 'yishu_scan_friend_limit') {
                 (cfg.automation as any)[k] = Math.max(1, Math.min(200, Number.parseInt(String(v), 10) || 20));
             } else if (k === 'yishu_scan_interval_minutes') {

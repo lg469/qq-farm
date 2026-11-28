@@ -138,13 +138,15 @@ function createYishuHuanfuActivityService(deps: any) {
         shareKeyStore: shareKeyStoreDep,
         // 好友列表可注入：测试用桩，生产走 friend/api 的 getAllFriends（内部带缓存与并发合并）。
         getAllFriends: getAllFriendsDep,
+        // 自动化配置可注入：测试用桩，生产走 models/store 的 getAutomation（按当前 worker 账号）。
+        getAutomation: getAutomationDep,
     } = deps;
 
     // 状态槽 130 的 4 号子槽只保留最近一次动作，不能用它判断“今天是否已领”，
     // 因此每日动作按服务器日期在本地记账，服务端报错时再回滚。
     let seedClaimedDateKey = '';
     let sharedDateKey = '';
-    let friendScanCache: { accountId: string; dateKey: string; at: number; data: any } | null = null;
+    let friendScanCache: { accountId: string; dateKey: string; friendsOnly: boolean; at: number; data: any } | null = null;
     // 候选池（本账号好友 + 面板其它账号好友）超过单轮上限时的轮换游标。
     let friendScanRotation = 0;
     // 背包读取失败时保留原因，随快照一起下发，前端可以显示“余额未知”的具体理由。
@@ -748,6 +750,23 @@ function createYishuHuanfuActivityService(deps: any) {
     }
 
     /**
+     * 「只让好友参与」开关（设置页 yishu_friends_only，默认开）。
+     * 读配置失败时按开处理：宁可少扫几家，也不要把陌生账号偷偷混进好友列表。
+     */
+    function friendsOnlyEnabled(): boolean {
+        try {
+            const automation = (typeof getAutomationDep === 'function'
+                ? getAutomationDep()
+                // 懒加载，和 getAllFriends 一样避免模块初始化期互相 require。
+                : require('../../models/store').getAutomation()) || {};
+            return automation.yishu_friends_only !== false;
+        }
+        catch {
+            return true;
+        }
+    }
+
+    /**
      * 可出售铺子的比价：把候选 gid 逐个丢给 cmd 92 扫一遍，按收购价从高到低排序。
      *
      * 候选池的底色是「本账号自己的好友」——这是界面上「好友铺子」四个字的字面意思，
@@ -759,7 +778,7 @@ function createYishuHuanfuActivityService(deps: any) {
      * 好友的 share_key 拿不到，所以真正能查能卖的只有「有当天标识的 gid」：
      *   好友 ∩ 当天落盘的分享标识  →  正常比价、可卖
      *   非好友但用户手填/导入过标识  →  保留（那是用户明确指定要卖的铺子）
-     *   非好友且只是面板其它账号自动分享  →  丢掉，这正是本轮要修的问题
+     *   非好友且只是面板其它账号自动分享  →  默认丢掉；关掉 yishu_friends_only 后保留
      *
      * 好友列表读不到时（断线、拉取失败）退回旧行为：只按标识池扫，
      * 并把 friendListError 透给界面，不要让用户以为好友凭空消失了。
@@ -770,6 +789,8 @@ function createYishuHuanfuActivityService(deps: any) {
             ? Math.min(Math.floor(limitRaw), FRIEND_SCAN_MAX_LIMIT)
             : FRIEND_SCAN_DEFAULT_LIMIT;
         const force = options?.force === true;
+        // 候选池口径：调用方显式传入优先（自动任务按当轮配置传），否则读账号设置。
+        const friendsOnly = typeof options?.friendsOnly === 'boolean' ? options.friendsOnly : friendsOnlyEnabled();
         const now = Date.now();
         const own = ownGid();
         const dateKey = getSystemDateKey();
@@ -777,10 +798,12 @@ function createYishuHuanfuActivityService(deps: any) {
         // （少几家、大把 blocked）只对它自己成立，绝不能喂给别的账号。
         // 正常部署每账号一个 worker、天然隔离，但测试和未来的单进程多号都在同一模块里，
         // 所以这里显式带上 accountId + dateKey 双重判断：换了号或跨了天，缓存一律作废。
+        // 候选池口径也得进 key：刚关掉「只让好友参与」时不能继续吐上一轮的旧名单。
         if (!force
             && friendScanCache
             && friendScanCache.accountId === own
             && friendScanCache.dateKey === dateKey
+            && friendScanCache.friendsOnly === friendsOnly
             && now - friendScanCache.at < FRIEND_SCAN_TTL_MS) {
             return { ...friendScanCache.data, cached: true };
         }
@@ -832,7 +855,7 @@ function createYishuHuanfuActivityService(deps: any) {
         let sellableCount = 0;
         // 存档里但日期对不上的：这些账号今天还没重新分享，需要提示用户去点一次分享。
         let staleKeyCount = 0;
-        // 有当天标识、但不是本账号好友的面板账号：本轮直接不进池（这就是要修的「非好友也出来」）。
+        // 有当天标识、但不是本账号好友的面板账号：开关打开时本轮直接不进池（这就是要修的「非好友也出来」）。
         let skippedNonFriend = 0;
         // 池子里真正来自好友列表的铺子数（界面按它显示「好友 N 个」）。
         let friendShopCount = 0;
@@ -844,9 +867,10 @@ function createYishuHuanfuActivityService(deps: any) {
             }
             const manual = entry.source === 'manual';
             const friend = friendByGid.get(gid);
-            // 好友列表可用时严格按好友过滤：面板其它账号自动分享的标识不再自动出现。
-            // 唯一例外是用户自己贴进来的标识——那是明确指定要卖的铺子，不能替他删。
-            if (friendsKnown && !friend && !manual) {
+            // 好友列表可用时按开关过滤：默认只留好友，面板其它账号自动分享的标识不再自动出现。
+            // 两个例外：用户自己贴进来的标识（明确指定要卖的铺子，不能替他删）；
+            // 用户主动关掉「只让好友参与」，此时面板账号按 via='panel' 进池。
+            if (friendsKnown && !friend && !manual && friendsOnly) {
                 skippedNonFriend += 1;
                 continue;
             }
@@ -932,11 +956,13 @@ function createYishuHuanfuActivityService(deps: any) {
 
         const manualShopCount = targets.filter(entry => entry.via === 'manual').length;
         const panelShopCount = targets.filter(entry => entry.via === 'panel').length;
-        // 池子构成说明：正常情况是「好友 + 手填」，好友列表拉不到时退回「其它账号」的旧口径。
+        // 池子构成说明：默认「好友 + 手填」；关掉「只让好友参与」时补上面板账号；
+        // 好友列表拉不到时退回「其它账号」的旧口径。
         const poolSummary = !sellableCount
             ? ''
             : (friendsKnown
-                ? `（好友 ${friendShopCount} 个${manualShopCount ? ` + 手填标识 ${manualShopCount} 个` : ''}）`
+                ? `（好友 ${friendShopCount} 个${manualShopCount ? ` + 手填标识 ${manualShopCount} 个` : ''}`
+                    + `${panelShopCount ? ` + 面板账号 ${panelShopCount} 个` : ''}）`
                 : `（含其它账号 ${sellableCount} 个）`);
         const data = {
             shops,
@@ -953,10 +979,12 @@ function createYishuHuanfuActivityService(deps: any) {
             staleKeyCount,
             // 有当天标识但不是本账号好友、被排除在比价池外的面板账号数。
             skippedNonFriend,
+            // 本轮的候选池口径：true = 只算本账号好友（默认），false = 面板账号也参与。
+            friendsOnly,
             // 好友列表规模：0 表示这次没拿到列表（friendListError 会有原因），界面要提示降级。
             friendListCount: friendByGid.size,
             friendListError,
-            // 候选池 = 本账号 + 好友里今天有标识的铺子 + 用户手填标识的铺子。
+            // 候选池 = 本账号 + 好友里今天有标识的铺子 + 用户手填标识的铺子（+ 面板账号，开关关闭时）。
             friendCount: targets.length - (own ? 1 : 0),
             friendShopCount,
             panelFriendCount: panelShopCount,
@@ -969,7 +997,9 @@ function createYishuHuanfuActivityService(deps: any) {
                     ? `本账号查价被服务端限了（${blockedShops.length} 家铺子回「分享链接已失效」）——当天标识不会失效，换面板里别的账号再查一次就行，标识都还在`
                     : (friendListError
                         ? `好友列表没读到（${friendListError}），先刷新好友列表再扫描`
-                        : `没有可比的铺子：只统计本账号好友的铺子，好友今天还没分享标识${skippedNonFriend ? `（已排除 ${skippedNonFriend} 个非好友的面板账号）` : ''}`))
+                        : (friendsOnly
+                            ? `没有可比的铺子：只统计本账号好友的铺子，好友今天还没分享标识${skippedNonFriend ? `（已排除 ${skippedNonFriend} 个非好友的面板账号；设置里关掉「只让好友参与」可纳入）` : ''}`
+                            : '没有可比的铺子：面板里的账号今天都还没分享铺子')))
                 : `已扫描 ${shops.length} 个铺子${poolSummary}，`
                     + `最高收购价 ${shops[0].totalPrice}`
                     + (skippedNonFriend ? `；已排除 ${skippedNonFriend} 个非好友的面板账号` : '')
@@ -978,7 +1008,7 @@ function createYishuHuanfuActivityService(deps: any) {
             cached: false,
             scannedAt: now,
         };
-        friendScanCache = { accountId: own, dateKey, at: now, data };
+        friendScanCache = { accountId: own, dateKey, friendsOnly, at: now, data };
         return data;
     }
 

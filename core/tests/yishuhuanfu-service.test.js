@@ -219,6 +219,8 @@ function createHarness(options = {}) {
         getAllFriends: options.getAllFriends || (async () => ({ game_friends: [] })),
         // 面板其它账号的好友默认空，测试可注入以覆盖跨账号候选池。
         getPanelFriendGids: options.getPanelFriendGids || (() => []),
+        // 「只让好友参与比价」默认打开；用例里可注入 getAutomation 改成关闭。
+        getAutomation: options.getAutomation || (() => ({ yishu_friends_only: true })),
         shareKeyStore,
     });
     const operateRequest = () => requests.filter(entry => entry.method === 'Operate');
@@ -905,6 +907,42 @@ test('yishuhuanfu scan only keeps the own account friends, not other panel accou
     const manualRow = result.shops.find(entry => entry.gid === '910001');
     assert.equal(manualRow.via, 'manual');
     assert.equal(manualRow.shareKeySource, 'manual');
+});
+
+test('yishuhuanfu scan includes panel accounts when the friends-only switch is off', async () => {
+    // 同一个号、同一天，只把设置里的开关改掉：候选池口径必须立刻跟着变，
+    // 不能因为 3 分钟缓存继续吐「只有好友」的旧名单。
+    const automation = { yishu_friends_only: true };
+    const harness = createHarness({
+        shopQuotes: {
+            1220537209: { price: '116', quota: '7000', bonus: '66' },
+            900001: { price: '220', quota: '3000', name: '好友甲' },
+            900002: { price: '260', quota: '2000', name: '面板乙' },
+        },
+        shareKeys: {
+            900001: '11111111-1111-4111-8111-111111111111',
+            900002: '22222222-2222-4222-8222-222222222222',
+        },
+        getAllFriends: async () => ({ game_friends: [{ gid: 900001, name: '好友甲' }] }),
+        getAutomation: () => automation,
+    });
+
+    const strict = await harness.service.scanYishuHuanfuFriendShops({ force: true });
+    assert.equal(strict.friendsOnly, true);
+    assert.deepEqual(strict.shops.map(entry => entry.gid), ['900001', '1220537209']);
+    assert.equal(strict.skippedNonFriend, 1);
+    assert.equal(strict.panelFriendCount, 0);
+
+    automation.yishu_friends_only = false;
+    const relaxed = await harness.service.scanYishuHuanfuFriendShops();
+    assert.equal(relaxed.cached, false);
+    assert.equal(relaxed.friendsOnly, false);
+    // 面板账号 900002 的 260 高于好友甲，按成交价排到第一位。
+    assert.deepEqual(relaxed.shops.map(entry => entry.gid), ['900002', '900001', '1220537209']);
+    const panelRow = relaxed.shops.find(entry => entry.gid === '900002');
+    assert.equal(panelRow.via, 'panel');
+    assert.equal(relaxed.panelFriendCount, 1);
+    assert.equal(relaxed.skippedNonFriend, 0);
 });
 
 test('yishuhuanfu scan sends the friend share key with cmd 92 but never for the own shop', async () => {
