@@ -13,7 +13,7 @@ const accountStore = useAccountStore()
 const yishuStore = useYishuHuanfuStore()
 const { currentAccountId } = storeToRefs(accountStore)
 const {
-  state, catalog, recordsList, friendShops, notes,
+  state, catalog, recordsList, friendShops, blockedShops, notes,
   loading, pending, error, loadingCatalog, loadingRecords, loadingFriends,
 } = storeToRefs(yishuStore)
 const { remaining } = useActivityClock()
@@ -88,6 +88,7 @@ onMounted(() => {
             :catalog="catalog"
             :records="recordsList"
             :shops="friendShops"
+            :blocked-shops="blockedShops"
             :notes="notes"
             :pending="pending"
             :loading-catalog="loadingCatalog"
@@ -101,6 +102,8 @@ onMounted(() => {
             @query-shop="queryShop"
             @sell="yishuStore.operate('sell', $event, accountId())"
             @exchange="yishuStore.operate('exchange', $event, accountId())"
+            @import-key="yishuStore.importShareKey(accountId(), $event.gid, $event.text)"
+            @remove-key="yishuStore.removeShareKey(accountId(), $event)"
             @refresh-records="refreshRecords"
           />
         </main>

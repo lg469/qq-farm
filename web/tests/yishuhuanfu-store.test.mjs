@@ -22,7 +22,7 @@ const api = {
       return { data: { ok: true, data: { records: recordsPayload } } }
     }
     if (url.endsWith('/yishuhuanfu/friends')) {
-      return { data: { ok: true, data: { shops: shopsPayload, scanned: 3 } } }
+      return { data: { ok: true, data: { shops: shopsPayload, scanned: 3, ...friendsExtra } } }
     }
     if (url.endsWith('/yishuhuanfu/shop')) {
       const gid = config?.params?.friendGid
@@ -46,6 +46,8 @@ const api = {
 let catalogPayload = []
 let recordsPayload = []
 let shopsPayload = []
+// 比价接口的附加字段（blockedShops / pendingCount / panelFriendCount 等）。
+let friendsExtra = {}
 let currentAccountId = '1001'
 let snapshotPayload = {}
 
@@ -73,6 +75,7 @@ function freshStore(accountId = '1001') {
   catalogPayload = []
   recordsPayload = []
   shopsPayload = []
+  friendsExtra = {}
   snapshotPayload = {}
   return useYishuHuanfuStore()
 }
@@ -193,9 +196,70 @@ test('friend scan keeps source tags and shows backend message', async () => {
   try {
     assert.equal(await store.scanFriendShops('1001'), true)
     assert.equal(store.friendShops[1].via, 'friend')
-    assert.equal(store.friendShops[1].panelAccount, undefined)
+    assert.equal(store.friendShops[1].panelAccount, '')
+    // 后端没下发 shareKeyKnown 时按「有标识」处理，避免升级瞬间按钮全灰。
+    assert.equal(store.friendShops[1].shareKeyKnown, true)
     assert.match(store.notes.friends, /最高收购价/)
   } finally { api.get = originalGet }
+})
+
+test('friend scan keeps share keys and surfaces blocked shops', async () => {
+  const store = freshStore()
+  shopsPayload = [
+    {
+      gid: '2', name: '面板账号铺子', via: 'panel', price: '90', bonus: '66', totalPrice: '156',
+      quota: '8000', quotaCap: '8000',
+      shareKeyKnown: true, shareKey: '0d0e525c-1f3e-4133-89d6-da336d845e29', shareKeySource: 'share',
+    },
+    {
+      gid: '3', name: '还没分享的好友', via: 'friend', price: '80', bonus: '0', totalPrice: '80',
+      quota: '8000', shareKeyKnown: false,
+    },
+  ]
+  friendsExtra = {
+    // 1034184：本账号查价被限，链接本身仍有效。
+    blockedShops: [{ gid: '9', name: '被限铺子' }],
+    pendingCount: 2,
+    panelFriendCount: 1,
+  }
+  assert.equal(await store.scanFriendShops('1001'), true)
+  assert.equal(store.friendShops[0].shareKey, '0d0e525c-1f3e-4133-89d6-da336d845e29')
+  assert.equal(store.friendShops[0].shareKeySource, 'share')
+  assert.equal(store.friendShops[1].shareKeyKnown, false)
+  assert.deepEqual(store.blockedShops, [{ gid: '9', name: '被限铺子' }])
+  assert.match(store.notes.friends, /本账号被限/)
+  assert.match(store.notes.friends, /待下一轮/)
+})
+
+test('catalog derives remaining from limit and exchanged', async () => {
+  const store = freshStore()
+  // 实机：limit 28、累计已兑 13 → 界面「限购 15/28」。
+  catalogPayload = [catalogEntry({ limit: '28', exchanged: '13' })]
+  assert.equal(await store.loadCatalog('1001'), true)
+  assert.equal(store.catalog[0].exchanged, '13')
+  assert.equal(store.catalog[0].remaining, '15')
+
+  // 后端直接下发 remaining 时以它为准。
+  catalogPayload = [catalogEntry({ limit: '28', exchanged: '16', remaining: '12' })]
+  assert.equal(await store.loadCatalog('1001'), true)
+  assert.equal(store.catalog[0].remaining, '12')
+})
+
+test('import and remove share key hit their endpoints', async () => {
+  const store = freshStore()
+  // 真实流程里页面先 load 一次，store 才会绑定当前账号。
+  assert.equal(await store.load('1001'), true)
+  const key = '0d0e525c-1f3e-4133-89d6-da336d845e29'
+  assert.equal(await store.importShareKey('1001', '2', `分享链接 share_key=${key}`), true)
+  const importCall = calls.find(entry => entry.method === 'POST' && entry.url.endsWith('/share-key'))
+  assert.ok(importCall)
+  assert.equal(importCall.body.gid, '2')
+  assert.match(importCall.body.text, new RegExp(key))
+
+  assert.equal(await store.removeShareKey('1001', '2'), true)
+  const removeCall = calls.find(entry => entry.method === 'POST' && entry.url.endsWith('/share-key/remove'))
+  assert.ok(removeCall)
+  assert.equal(removeCall.body.gid, '2')
 })
 
 test('snapshot refresh keeps the loaded catalog instead of flashing the skeleton', async () => {

@@ -14,6 +14,9 @@ const STORE_FILE: string = getDataFile('store.json');
 const ACCOUNTS_FILE: string = getDataFile('accounts.json');
 const configStorage = createConfigStorage(STORE_FILE);
 const KNOWN_FRIEND_GIDS_DIR: string = getDataFile('known_friend_gids');
+// 以薯换福的「好友铺子分享标识」按 gid 一文件存放：每个账号进程只写自己那一个，
+// 别的账号进程只读，避免多进程同时改同一个 JSON 互相覆盖。
+const YISHU_SHARE_KEYS_DIR: string = getDataFile('yishu_share_keys');
 
 const ALLOWED_PLANTING_STRATEGIES: PlantingStrategy[] = ['preferred', 'level', 'max_exp', 'max_fert_exp', 'max_profit', 'max_fert_profit', 'bag_priority'];
 const ALLOWED_BAG_SEED_FALLBACK_STRATEGIES: BagSeedFallbackStrategy[] = ALLOWED_PLANTING_STRATEGIES.filter((s): s is BagSeedFallbackStrategy => s !== 'bag_priority');
@@ -84,7 +87,9 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         yishu_auto_sell: false,
         yishu_claim_commission: false,
         yishu_sell_fallback_own: false,
-        yishu_scan_friend_limit: 20,
+        // 单轮最多扫 50 家：面板账号分享的铺子通常不多，但真实好友池可能更大，
+        // 20 家容易把最高价挡在窗口外（参考项目曾出现「有 372 的铺子却卖了 299」）。
+        yishu_scan_friend_limit: 50,
         // 默认两小时比价一次：cmd 92 逐个查铺子比较重，间隔拉长可以少打网关。
         yishu_scan_interval_minutes: 120,
         yishu_sell_min_count: 1,
@@ -691,6 +696,7 @@ module.exports = {
     configStorage,
     ACCOUNTS_FILE,
     KNOWN_FRIEND_GIDS_DIR,
+    YISHU_SHARE_KEYS_DIR,
     // Constants
     ALLOWED_PLANTING_STRATEGIES,
     ALLOWED_BAG_SEED_FALLBACK_STRATEGIES,

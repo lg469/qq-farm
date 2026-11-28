@@ -1,23 +1,27 @@
 <script setup lang="ts">
 import type {
   YshfActivity,
+  YshfBlockedShop,
   YshfCatalogEntry,
   YshfFriendShop,
   YshfRecord,
 } from '@/stores/yishuhuanfu'
 import { computed, ref } from 'vue'
+import ConfirmModal from '@/components/ConfirmModal.vue'
 
 const props = withDefaults(defineProps<{
   activity: YshfActivity | null
   catalog: YshfCatalogEntry[]
   records: YshfRecord[]
   shops: YshfFriendShop[]
+  blockedShops?: YshfBlockedShop[]
   notes: { catalog: string, records: string, friends: string }
   pending?: string
   loadingCatalog?: boolean
   loadingRecords?: boolean
   loadingFriends?: boolean
 }>(), {
+  blockedShops: () => [],
   pending: '',
   loadingCatalog: false,
   loadingRecords: false,
@@ -34,6 +38,8 @@ const emit = defineEmits<{
   sell: [payload: { gid: string, count: string }]
   exchange: [payload: { index: number, count: number }]
   'refresh-records': []
+  'import-key': [payload: { gid: string, text: string }]
+  'remove-key': [gid: string]
 }>()
 
 const selectedGid = ref('')
@@ -41,6 +47,12 @@ const manualGid = ref('')
 const sellCount = ref('')
 const exchangeCounts = ref<Record<number, string>>({})
 const showRules = ref(false)
+
+/** 正在补分享标识的铺子 GID；空串表示没打开输入框。 */
+const shareKeyGid = ref('')
+const shareKeyText = ref('')
+/** 待移出比价的铺子（走二次确认）。 */
+const removeTarget = ref<YshfFriendShop | null>(null)
 
 const shop = computed(() => props.activity?.shop || null)
 const actions = computed(() => props.activity?.actions || null)
@@ -73,6 +85,16 @@ function shopLabel(entry: YshfFriendShop): string {
   if (entry.name)
     return entry.name
   return `铺子 ${entry.gid}`
+}
+
+function sourceLabel(entry: YshfFriendShop): string {
+  if (entry.own)
+    return '本人'
+  if (entry.via === 'panel')
+    return '面板账号'
+  if (entry.via === 'friend')
+    return '好友'
+  return '知道 GID'
 }
 
 function recordTime(timestamp: string): string {
@@ -111,6 +133,55 @@ function submitExchange(index: number) {
   if (!Number.isFinite(count) || count < 1)
     return
   emit('exchange', { index, count })
+}
+
+/** 今天分享过、但标识没落盘：还能再分享一次「补标识」（当天不再有暴击和种子奖励）。 */
+const shareKeyPending = computed(() => !!props.activity?.daily.shared && props.activity?.daily.shareKeySaved === false)
+const shareButtonLabel = computed(() => {
+  if (shareKeyPending.value)
+    return '补分享标识'
+  return props.activity?.daily.sharedToday ? '今日已分享' : '分享铺子'
+})
+const selectedShopKeyKnown = computed(() => selectedShop.value?.shareKeyKnown !== false)
+const removing = computed(() => props.pending === 'share-key/remove')
+const importing = computed(() => props.pending === 'share-key')
+
+function shortKey(key: string): string {
+  if (!key)
+    return ''
+  return key.length > 18 ? `${key.slice(0, 8)}…${key.slice(-4)}` : key
+}
+
+function startImportKey(entry: YshfFriendShop) {
+  shareKeyGid.value = entry.gid
+  shareKeyText.value = ''
+}
+
+function cancelImportKey() {
+  shareKeyGid.value = ''
+  shareKeyText.value = ''
+}
+
+function submitImportKey() {
+  const gid = shareKeyGid.value.trim()
+  const value = shareKeyText.value.trim()
+  if (!gid || !value)
+    return
+  emit('import-key', { gid, text: value })
+  cancelImportKey()
+}
+
+function askRemove(entry: YshfFriendShop) {
+  if (entry.own)
+    return
+  removeTarget.value = entry
+}
+
+function confirmRemove() {
+  const target = removeTarget.value
+  removeTarget.value = null
+  if (target)
+    emit('remove-key', target.gid)
 }
 </script>
 
@@ -166,7 +237,7 @@ function submitExchange(index: number) {
           <span class="i-carbon-gift" />{{ activity?.daily.seedClaimed ? '今日已领取' : '领取红薯种子' }}
         </button>
         <button type="button" :disabled="!actions?.share.enabled || !!pending" @click="emit('share')">
-          <span class="i-carbon-share" />{{ activity?.daily.sharedToday ? '今日已分享' : '分享铺子' }}
+          <span class="i-carbon-share" />{{ shareButtonLabel }}
         </button>
         <button type="button" :disabled="!!pending" @click="emit('refresh-quote')">
           <span class="i-carbon-renew" />刷新行情
@@ -181,6 +252,10 @@ function submitExchange(index: number) {
         </button>
       </div>
       <p v-if="activity?.balanceError" class="yishu-hint yishu-hint--warn">{{ activity.balanceError }}</p>
+      <p v-if="shareKeyPending" class="yishu-hint">
+        今天已经分享过，但服务端没下发分享标识。再点一次「补分享标识」即可：当天标识固定不变，
+        只是不会再有暴击加成和种子奖励，补一次就够。
+      </p>
     </section>
 
     <section class="yishu-block farm-card">
@@ -197,33 +272,73 @@ function submitExchange(index: number) {
         </div>
       </div>
       <p v-if="notes.friends" class="yishu-hint">{{ notes.friends }}</p>
+      <!-- 1034184 不是对方链接坏了：当天标识一整天有效，是本账号查价被限，换账号即可。 -->
+      <p v-if="blockedShops.length" class="yishu-hint yishu-hint--warn">
+        本账号查价被服务端限了（回「分享链接已失效」≠ 对方链接坏了，当天链接不会失效），
+        以下 {{ blockedShops.length }} 家没查到：{{ blockedShops.map(entry => entry.name || entry.gid).join('、') }}。
+        换面板里别的账号再扫一次，标识都还在。
+      </p>
 
       <div v-if="shops.length" class="yishu-shops">
-        <button
-          v-for="shopEntry in shops"
-          :key="shopEntry.gid"
-          type="button"
-          class="yishu-shop"
-          :class="{ 'yishu-shop--active': selectedGid === shopEntry.gid, 'yishu-shop--closed': shopEntry.canSell === false }"
-          @click="selectedGid = shopEntry.gid"
-        >
-          <span class="yishu-shop__avatar">
-            <img v-if="shopEntry.avatar" :src="shopEntry.avatar" alt="">
-            <span v-else>{{ shopEntry.own ? '我' : '铺' }}</span>
+        <div v-for="shopEntry in shops" :key="shopEntry.gid" class="yishu-shop-wrap">
+          <button
+            type="button"
+            class="yishu-shop"
+            :class="{ 'yishu-shop--active': selectedGid === shopEntry.gid, 'yishu-shop--closed': shopEntry.canSell === false }"
+            @click="selectedGid = shopEntry.gid"
+          >
+            <span class="yishu-shop__avatar">
+              <img v-if="shopEntry.avatar" :src="shopEntry.avatar" alt="">
+              <span v-else>{{ shopEntry.own ? '我' : '铺' }}</span>
+            </span>
+            <span class="yishu-shop__name">
+              <b>{{ shopLabel(shopEntry) }}</b>
+              <small>{{ sourceLabel(shopEntry) }}</small>
+              <small v-if="shopEntry.shareKey" class="yishu-shop__key" :title="shopEntry.shareKey">
+                标识 {{ shortKey(shopEntry.shareKey) }}<template v-if="shopEntry.shareKeySource === 'manual'"> · 手填</template>
+              </small>
+              <small v-else-if="shopEntry.own" class="yishu-shop__key">今日还没分享铺子</small>
+              <small v-else-if="!shopEntry.shareKeyKnown" class="yishu-shop__key yishu-shop__key--warn">
+                未分享 · 只能看价
+              </small>
+            </span>
+            <span class="yishu-shop__price">
+              <b>{{ amount(shopEntry.totalPrice) }}</b>
+              <small>基础 {{ amount(shopEntry.price) }} + {{ amount(shopEntry.bonus) }}</small>
+            </span>
+            <span class="yishu-shop__quota">
+              <b>{{ shopEntry.unlimited ? '不限' : amount(shopEntry.quota) }}</b>
+              <small>{{ shopEntry.canSell === false ? '暂不收薯' : '剩余额度' }}</small>
+            </span>
+          </button>
+          <span v-if="!shopEntry.own" class="yishu-shop-actions">
+            <button
+              v-if="!shopEntry.shareKeyKnown"
+              type="button"
+              title="粘贴对方分享的链接或 share_key，补上今天标识后才能卖"
+              @click="startImportKey(shopEntry)"
+            >
+              补标识
+            </button>
+            <button type="button" class="yishu-shop__remove" :disabled="removing" title="把这家的分享标识删掉，移出比价池" @click="askRemove(shopEntry)">
+              移出
+            </button>
           </span>
-          <span class="yishu-shop__name">
-            <b>{{ shopLabel(shopEntry) }}</b>
-            <small>{{ shopEntry.via === 'friend' ? '好友' : shopEntry.own ? '本人' : '知道 GID' }}</small>
-          </span>
-          <span class="yishu-shop__price">
-            <b>{{ amount(shopEntry.totalPrice) }}</b>
-            <small>基础 {{ amount(shopEntry.price) }} + {{ amount(shopEntry.bonus) }}</small>
-          </span>
-          <span class="yishu-shop__quota">
-            <b>{{ shopEntry.unlimited ? '不限' : amount(shopEntry.quota) }}</b>
-            <small>{{ shopEntry.canSell === false ? '暂不收薯' : '剩余额度' }}</small>
-          </span>
-        </button>
+        </div>
+      </div>
+
+      <div v-if="shareKeyGid" class="yishu-sharekey">
+        <div class="yishu-sharekey__head">
+          <b>给铺子 {{ shareKeyGid }} 补分享标识</b>
+          <button type="button" class="yishu-sharekey__close" @click="cancelImportKey">取消</button>
+        </div>
+        <p>粘贴对方分享的链接 / 卡片文本，或直接填 UUID。标识只在当天有效，对方重新分享后要重贴。</p>
+        <div class="yishu-sharekey__row">
+          <input v-model="shareKeyText" placeholder="粘贴分享链接或 share_key" @keyup.enter="submitImportKey">
+          <button type="button" :disabled="importing || !shareKeyText.trim()" @click="submitImportKey">
+            {{ importing ? '保存中…' : '保存' }}
+          </button>
+        </div>
       </div>
       <div v-else class="yishu-empty">
         <span class="i-carbon-store" />
@@ -242,11 +357,14 @@ function submitExchange(index: number) {
           <button
             type="button"
             class="yishu-action--primary"
-            :disabled="!selectedShop || selectedShop.canSell === false || !!pending"
+            :disabled="!selectedShop || selectedShop.canSell === false || !selectedShopKeyKnown || !!pending"
             @click="submitSell"
           >
             卖给{{ selectedShop ? shopLabel(selectedShop) : '选中铺子' }}
           </button>
+          <small v-if="selectedShop && !selectedShopKeyKnown" class="yishu-trade__warn">
+            这家今天还没分享，没有标识就卖不进去；先点「补标识」或等它分享一次。
+          </small>
         </div>
       </div>
     </section>
@@ -268,7 +386,7 @@ function submitExchange(index: number) {
           <div class="yishu-goods__body">
             <b>{{ entry.name || `第 ${entry.index} 档` }}</b>
             <span class="yishu-goods__price">{{ amount(entry.price) }} 福气币</span>
-            <small v-if="entry.limit !== '0'">限兑 {{ amount(entry.limit) }} 次</small>
+            <small v-if="entry.limit !== '0'">限兑 {{ amount(entry.remaining || entry.limit) }}/{{ amount(entry.limit) }} 次</small>
           </div>
           <div class="yishu-goods__buy">
             <input v-model="exchangeCounts[entry.index]" inputmode="numeric" placeholder="1" aria-label="兑换数量">
@@ -318,6 +436,19 @@ function submitExchange(index: number) {
         <p v-if="!activity?.rules?.length">每天领红薯种子，种出蜜薯后分享铺子抬高收购价，再卖给报价高的铺子换福气币兑换奖励。</p>
       </div>
     </section>
+
+    <ConfirmModal
+      :show="!!removeTarget"
+      title="移出比价列表"
+      :message="removeTarget
+        ? `确定把「${shopLabel(removeTarget)}」移出比价列表吗？删掉的是本地保存的分享标识；对方下次分享仍会重新出现。`
+        : ''"
+      confirm-text="移出"
+      type="danger"
+      :loading="removing"
+      @confirm="confirmRemove"
+      @cancel="removeTarget = null"
+    />
   </div>
 </template>
 
@@ -557,6 +688,140 @@ function submitExchange(index: number) {
   display: grid;
   gap: 8px;
   margin-top: 12px;
+}
+
+/* 行尾的「补标识 / 移出」按钮要跟行等高，所以用 wrap 包一层。 */
+.yishu-shop-wrap {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.yishu-shop-wrap .yishu-shop {
+  flex: 1;
+  min-width: 0;
+}
+
+.yishu-shop-actions {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+}
+
+.yishu-shop-actions button,
+.yishu-shop__remove {
+  padding: 4px 10px;
+  border: 1px solid var(--ui-border);
+  border-radius: 8px;
+  color: var(--ui-muted);
+  background: rgba(255, 255, 255, 0.7);
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.yishu-shop-actions button:hover:not(:disabled),
+.yishu-shop__remove:hover:not(:disabled) {
+  border-color: var(--ui-primary);
+  color: var(--ui-primary);
+}
+
+.yishu-shop__remove:hover:not(:disabled) {
+  border-color: var(--ui-danger, #c45656);
+  color: var(--ui-danger, #c45656);
+}
+
+.yishu-shop-actions button:disabled,
+.yishu-shop__remove:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.yishu-shop__key {
+  overflow: hidden;
+  color: var(--ui-muted);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.yishu-shop__key--warn {
+  color: var(--ui-warning);
+}
+
+/* 手动补分享标识：和交易区同款浅色卡片，不额外占视觉层级。 */
+.yishu-sharekey {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px dashed rgba(67, 141, 99, 0.35);
+  border-radius: 11px;
+  background: rgba(246, 251, 246, 0.85);
+}
+
+.yishu-sharekey__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.yishu-sharekey__head b {
+  color: var(--ui-ink);
+  font-size: 12px;
+}
+
+.yishu-sharekey__close {
+  border: 0;
+  color: var(--ui-muted);
+  background: transparent;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.yishu-sharekey p {
+  margin: 4px 0 8px;
+  color: var(--ui-muted);
+  font-size: 10px;
+}
+
+.yishu-sharekey__row {
+  display: flex;
+  gap: 8px;
+}
+
+.yishu-sharekey__row input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--ui-border);
+  border-radius: 8px;
+  color: var(--ui-ink);
+  background: #fff;
+  font-size: 12px;
+}
+
+.yishu-sharekey__row button {
+  flex: none;
+  padding: 7px 14px;
+  border: 0;
+  border-radius: 8px;
+  color: #fff;
+  background: var(--ui-primary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.yishu-sharekey__row button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.yishu-trade__warn {
+  margin-top: 4px;
+  color: var(--ui-warning);
+  font-size: 10px;
 }
 
 .yishu-shop {
