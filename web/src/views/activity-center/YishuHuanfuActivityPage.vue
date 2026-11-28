@@ -13,8 +13,18 @@ const accountStore = useAccountStore()
 const yishuStore = useYishuHuanfuStore()
 const { currentAccountId } = storeToRefs(accountStore)
 const {
-  state, catalog, recordsList, friendShops, blockedShops, notes,
-  loading, pending, error, loadingCatalog, loadingRecords, loadingFriends,
+  state,
+  catalog,
+  recordsList,
+  friendShops,
+  blockedShops,
+  notes,
+  loading,
+  pending,
+  error,
+  loadingCatalog,
+  loadingRecords,
+  loadingFriends,
 } = storeToRefs(yishuStore)
 const { remaining } = useActivityClock()
 const remainingText = remaining(computed(() => state.value?.endTime))
@@ -62,6 +72,7 @@ onMounted(() => {
     <div class="activity-center">
       <ActivityHeader
         :title="state?.name || '以薯换福'"
+        icon="/activity-assets/yishuhuanfu/icon.svg"
         :remaining="remainingText"
         :balance="state?.luckCoin.balanceKnown && state.luckCoin.balance !== null ? state.luckCoin.balance : '--'"
         :currency-image="state?.luckCoin.image"

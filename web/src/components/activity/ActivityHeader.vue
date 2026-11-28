@@ -6,6 +6,7 @@ import { createNaiveThemeOverrides } from '@/ui/naive-theme'
 
 const props = defineProps<{
   title: string
+  icon?: string
   remaining?: string
   balance?: string
   currencyImage?: string
@@ -66,6 +67,8 @@ const meta = computed(() => {
         </template>
       </NButton>
 
+      <img v-if="icon" class="activity-header__icon" :src="icon" alt="">
+
       <div class="activity-header__title">
         <h1>{{ title || '活动详情' }}</h1>
         <p v-if="meta.text" class="activity-header__meta">
@@ -117,6 +120,13 @@ const meta = computed(() => {
 .activity-header__back {
   flex: none;
   font-size: 18px;
+}
+
+.activity-header__icon {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  object-fit: contain;
 }
 
 .activity-header__title {
@@ -216,6 +226,11 @@ h1 {
   .activity-header__balance {
     height: 30px;
     padding-right: 9px;
+  }
+
+  .activity-header__icon {
+    width: 28px;
+    height: 28px;
   }
 }
 </style>
