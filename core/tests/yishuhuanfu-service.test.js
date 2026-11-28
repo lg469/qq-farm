@@ -833,7 +833,7 @@ test('yishuhuanfu friend scan ranks shops by price and includes the own shop', a
             900001: { price: '220', quota: '3000', name: '阿甲' },
             900002: { price: '145', quota: '800', name: '阿乙' },
         },
-        // 候选池现在只认「有当天分享标识」的账号：面板里能登录、今天分享过的铺子。
+        // 好友列表拉不到时的降级路径：只按当天标识池扫（好友过滤需要好友列表，拿不到就不过滤）。
         shareKeys: {
             900001: '11111111-1111-4111-8111-111111111111',
             900002: '22222222-2222-4222-8222-222222222222',
@@ -843,6 +843,7 @@ test('yishuhuanfu friend scan ranks shops by price and includes the own shop', a
     // 自己 + 两个有标识的账号。
     assert.equal(result.scanned, 3);
     assert.equal(result.friendCount, 2);
+    assert.equal(result.friendListCount, 0);
     // 排序按游戏界面显示的成交价（基础价 + 加成）：220 > 116+66=182 > 145。
     assert.deepEqual(result.shops.map(entry => entry.gid), ['900001', '1220537209', '900002']);
     assert.equal(result.best.gid, '900001');
@@ -858,6 +859,52 @@ test('yishuhuanfu friend scan ranks shops by price and includes the own shop', a
     assert.equal(result.ownShop.canSell, true);
     assert.ok(result.shops.every(entry => entry.shareKeyKnown !== false));
     assert.equal(result.failed, 0);
+});
+
+test('yishuhuanfu scan only keeps the own account friends, not other panel accounts', async () => {
+    // 面板里三个账号今天都分享过，但 900002 不是本账号好友：
+    // 它不该出现在「好友铺子」里；910001 是用户自己贴进来的标识，必须保留。
+    const harness = createHarness({
+        shopQuotes: {
+            1220537209: { price: '116', quota: '7000', bonus: '66' },
+            900001: { price: '220', quota: '3000', name: '好友甲' },
+            900002: { price: '260', quota: '2000', name: '面板乙' },
+            910001: { price: '180', quota: '900', name: '手填丙' },
+        },
+        shareKeys: {
+            900001: '11111111-1111-4111-8111-111111111111',
+            900002: '22222222-2222-4222-8222-222222222222',
+        },
+        getAllFriends: async () => ({
+            game_friends: [{ gid: 900001, name: '好友甲', remark: '甲', avatar_url: 'https://example.com/a.png', level: 31 }],
+        }),
+    });
+    harness.shareKeyStore.writeYishuShareKey('910001', {
+        shareKey: '33333333-3333-4333-8333-333333333333',
+        activityId: ACTIVITY_ID,
+        dateKey: harness.dateKey,
+        source: 'manual',
+    });
+
+    const result = await harness.service.scanYishuHuanfuFriendShops({ force: true });
+    // 高价的面板账号 900002 被排除，手填的 910001 还在。
+    assert.deepEqual(result.shops.map(entry => entry.gid), ['900001', '1220537209', '910001']);
+    assert.equal(result.scanned, 3);
+    assert.equal(result.friendListCount, 1);
+    assert.equal(result.friendShopCount, 1);
+    assert.equal(result.skippedNonFriend, 1);
+    assert.equal(result.panelFriendCount, 0);
+
+    const friendRow = result.shops.find(entry => entry.gid === '900001');
+    assert.equal(friendRow.via, 'friend');
+    // 好友列表自带备注与头像，先用上，别让界面只显示 GID。
+    assert.equal(friendRow.name, '甲');
+    assert.equal(friendRow.avatar, 'https://example.com/a.png');
+    assert.equal(friendRow.level, '31');
+
+    const manualRow = result.shops.find(entry => entry.gid === '910001');
+    assert.equal(manualRow.via, 'manual');
+    assert.equal(manualRow.shareKeySource, 'manual');
 });
 
 test('yishuhuanfu scan sends the friend share key with cmd 92 but never for the own shop', async () => {

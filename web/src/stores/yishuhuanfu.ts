@@ -564,6 +564,7 @@ export const useYishuHuanfuStore = defineStore('yishuhuanfu', () => {
       const blockedCount = blockedShops.value.length
       const pendingCount = finiteNumber(payload.pendingCount ?? payload.pending_count)
       const panelCount = finiteNumber(payload.panelFriendCount ?? payload.panel_friend_count)
+      const skippedNonFriend = finiteNumber(payload.skippedNonFriend ?? payload.skipped_non_friend)
       notes.value.friends = text(payload.friendListError, payload.friend_list_error)
         || text(payload.message)
         || (scanned === 0
@@ -572,6 +573,7 @@ export const useYishuHuanfuStore = defineStore('yishuhuanfu', () => {
               : '没有可查询的铺子')
           : `已扫描 ${friendShops.value.length} 个铺子`
             + `${panelCount ? `（含面板账号分享 ${panelCount} 个）` : ''}`
+            + `${skippedNonFriend ? `，已排除 ${skippedNonFriend} 个非好友的面板账号` : ''}`
             + `${blockedCount ? `；本账号被限，${blockedCount} 家没查到（标识都还在，换账号可查）` : ''}`
             + `${failed ? `，${failed} 个查询失败` : ''}`
             + `${pendingCount ? `，还有 ${pendingCount} 个候选待下一轮` : ''}`)

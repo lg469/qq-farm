@@ -136,6 +136,8 @@ function createYishuHuanfuActivityService(deps: any) {
         getUserState,
         // 分享标识存档可注入：测试用内存表，生产走 core/data/yishu_share_keys。
         shareKeyStore: shareKeyStoreDep,
+        // 好友列表可注入：测试用桩，生产走 friend/api 的 getAllFriends（内部带缓存与并发合并）。
+        getAllFriends: getAllFriendsDep,
     } = deps;
 
     // 状态槽 130 的 4 号子槽只保留最近一次动作，不能用它判断“今天是否已领”，
@@ -727,19 +729,40 @@ function createYishuHuanfuActivityService(deps: any) {
     }
 
     /**
+     * 读当前账号的好友列表（gid / 备注 / 头像 / 等级）。
+     * 失败不抛错：比价要在「好友列表拉不到」时也能降级工作，错误文案随结果返回给界面。
+     */
+    async function loadOwnFriends(): Promise<{ friends: any[]; error: string }> {
+        try {
+            const loader = typeof getAllFriendsDep === 'function'
+                ? getAllFriendsDep
+                // 懒加载，避免 services/activity-center 与 services/friend 在模块初始化期互相 require。
+                : (forceSync: boolean, priority: string) => require('../friend/api').getAllFriends(forceSync, priority);
+            const reply = await loader(false, 'low');
+            if (Array.isArray(reply?.game_friends)) return { friends: reply.game_friends, error: '' };
+            if (Array.isArray(reply?.gameFriends)) return { friends: reply.gameFriends, error: '' };
+            return { friends: [], error: '' };
+        } catch (error: any) {
+            return { friends: [], error: error?.message || '好友列表获取失败' };
+        }
+    }
+
+    /**
      * 可出售铺子的比价：把候选 gid 逐个丢给 cmd 92 扫一遍，按收购价从高到低排序。
      *
-     * 唯一数据源是当天落盘的分享标识表 core/data/yishu_share_keys：
-     * 面板里挂的每个账号每天分享一次，cmd 98 回包里的 {gid, share_key} 自动落盘，
-     * 这张表就是「今天能查价、且能卖进去」的全部铺子。
+     * 候选池的底色是「本账号自己的好友」——这是界面上「好友铺子」四个字的字面意思，
+     * 也是用户唯一认的账：面板里别的账号就算今天分享了标识，只要不是本账号好友，
+     * 就不该出现在这里（2026-11-28 那版把面板账号全并进来，界面上一半是陌生号）。
      *
-     * 好友列表这条线彻底不走了：2026-11-28 之后 cmd 92 也认标识，
-     * 不带标识去查别人的 gid，服务端直接退回自己铺子的数据，回包结构完全一样，
-     * 分辨不出来。好友的 share_key 根本拿不到，并进候选池只会白跑。
+     * 但候选池不能只看好友列表：2026-11-28 之后 cmd 92 也认标识，不带标识去查
+     * 别人的 gid，服务端直接退回自己铺子的数据，回包结构完全一样，分辨不出来。
+     * 好友的 share_key 拿不到，所以真正能查能卖的只有「有当天标识的 gid」：
+     *   好友 ∩ 当天落盘的分享标识  →  正常比价、可卖
+     *   非好友但用户手填/导入过标识  →  保留（那是用户明确指定要卖的铺子）
+     *   非好友且只是面板其它账号自动分享  →  丢掉，这正是本轮要修的问题
      *
-     * 所以候选池 = 本账号自己（不需要标识）+ 存档里当天有效的 gid。
-     * 标识只在对方分享的回包里下发、没有按 gid 反查的接口，
-     * 池子有多大完全取决于今天有多少账号分享过。
+     * 好友列表读不到时（断线、拉取失败）退回旧行为：只按标识池扫，
+     * 并把 friendListError 透给界面，不要让用户以为好友凭空消失了。
      */
     async function scanYishuHuanfuFriendShops(options: any = {}) {
         const limitRaw = Number(options?.limit);
@@ -766,6 +789,19 @@ function createYishuHuanfuActivityService(deps: any) {
         if (!snapshot.active) {
             throw businessError('YSHF_INACTIVE', '以薯换福活动未在活动期内');
         }
+
+        // 本账号好友列表：比价池先按它筛一遍，别把面板其它账号的铺子当成好友铺子。
+        // getAllFriends 内部有缓存与同优先级请求合并，重复扫描不会重复打网关。
+        const { friends, error: friendListError } = await loadOwnFriends();
+        const friendByGid = new Map<string, any>();
+        for (const friend of friends) {
+            const gid = int64String(friend?.gid);
+            if (!gid || gid === '0') continue;
+            friendByGid.set(gid, friend);
+        }
+        // 列表为空时不能当成「一个好友都没有」直接清空比价池：断线或拉取失败也会是空。
+        // 拿不到列表就退回旧行为（只按标识池扫），并把原因透给界面。
+        const friendsKnown = friendByGid.size > 0;
 
         // 一次读出所有账号落盘的分享标识：按 gid 查表，别让每家铺子都读一次盘。
         // 这份表本身就是「今天能卖进去的铺子」清单。
@@ -796,30 +832,41 @@ function createYishuHuanfuActivityService(deps: any) {
         let sellableCount = 0;
         // 存档里但日期对不上的：这些账号今天还没重新分享，需要提示用户去点一次分享。
         let staleKeyCount = 0;
+        // 有当天标识、但不是本账号好友的面板账号：本轮直接不进池（这就是要修的「非好友也出来」）。
+        let skippedNonFriend = 0;
+        // 池子里真正来自好友列表的铺子数（界面按它显示「好友 N 个」）。
+        let friendShopCount = 0;
         for (const [gid, entry] of shareKeys) {
             if (!gid || gid === '0' || seen.has(gid)) continue;
             if (!keyIsFresh(entry)) {
                 staleKeyCount += 1;
                 continue;
             }
+            const manual = entry.source === 'manual';
+            const friend = friendByGid.get(gid);
+            // 好友列表可用时严格按好友过滤：面板其它账号自动分享的标识不再自动出现。
+            // 唯一例外是用户自己贴进来的标识——那是明确指定要卖的铺子，不能替他删。
+            if (friendsKnown && !friend && !manual) {
+                skippedNonFriend += 1;
+                continue;
+            }
             seen.add(gid);
             sellableCount += 1;
+            if (friend) friendShopCount += 1;
             targets.push({
                 gid,
                 own: false,
-                // 名字靠 cmd 92 回包里的铺主信息补，界面没有名字时会退化成显示 GID。
-                name: '',
-                avatar: '',
-                level: '0',
-                via: 'panel',
+                // 好友列表自带备注名/头像，先用它；面板账号没有名字，靠 cmd 92 回包的铺主信息补。
+                name: friend ? String(friend.remark || friend.name || '') : '',
+                avatar: friend ? String(friend.avatar_url || '') : '',
+                level: friend ? int64String(friend.level) : '0',
+                via: friend ? 'friend' : (manual ? 'manual' : 'panel'),
                 // 原样下发，界面要把它显示出来：用户靠这串值核对「这家到底是哪个账号、
                 // 是不是自己手填的那条」，排错时不用去翻 data/yishu_share_keys 目录。
                 shareKey: String(entry.shareKey || ''),
-                shareKeySource: entry.source === 'manual' ? 'manual' : 'share',
+                shareKeySource: manual ? 'manual' : 'share',
             });
         }
-        // 不再碰好友列表：好友的 share_key 拿不到，并进来也查不了价、卖不进去，
-        // 纯属白跑。候选池完全由「今天落到存档里的 gid + 标识」决定。
         const slice = takeScanWindow(targets, limit, !!own);
 
         const shops: any[] = [];
@@ -883,6 +930,14 @@ function createYishuHuanfuActivityService(deps: any) {
             return quotaDiff === 0n ? 0 : quotaDiff > 0n ? 1 : -1;
         });
 
+        const manualShopCount = targets.filter(entry => entry.via === 'manual').length;
+        const panelShopCount = targets.filter(entry => entry.via === 'panel').length;
+        // 池子构成说明：正常情况是「好友 + 手填」，好友列表拉不到时退回「其它账号」的旧口径。
+        const poolSummary = !sellableCount
+            ? ''
+            : (friendsKnown
+                ? `（好友 ${friendShopCount} 个${manualShopCount ? ` + 手填标识 ${manualShopCount} 个` : ''}）`
+                : `（含其它账号 ${sellableCount} 个）`);
         const data = {
             shops,
             best: shops[0] || null,
@@ -896,9 +951,15 @@ function createYishuHuanfuActivityService(deps: any) {
             blockedKeyCount: blockedShops.length,
             // 存档里存在但日期对不上的标识数：这些账号今天还没重新分享，重分享后自动回到比价池。
             staleKeyCount,
-            // 候选池 = 本账号 + 有当天分享标识、能查能卖的账号。
+            // 有当天标识但不是本账号好友、被排除在比价池外的面板账号数。
+            skippedNonFriend,
+            // 好友列表规模：0 表示这次没拿到列表（friendListError 会有原因），界面要提示降级。
+            friendListCount: friendByGid.size,
+            friendListError,
+            // 候选池 = 本账号 + 好友里今天有标识的铺子 + 用户手填标识的铺子。
             friendCount: targets.length - (own ? 1 : 0),
-            panelFriendCount: sellableCount,
+            friendShopCount,
+            panelFriendCount: panelShopCount,
             candidateCount: targets.length - (own ? 1 : 0),
             // 候选池超过本轮上限时按轮换窗口扫，这里告诉界面还有多少没轮到。
             pendingCount: Math.max(0, targets.length - (own ? 1 : 0) - slice.filter(entry => !entry.own).length),
@@ -906,9 +967,12 @@ function createYishuHuanfuActivityService(deps: any) {
             message: shops.length === 0
                 ? (blockedShops.length
                     ? `本账号查价被服务端限了（${blockedShops.length} 家铺子回「分享链接已失效」）——当天标识不会失效，换面板里别的账号再查一次就行，标识都还在`
-                    : '没有可比的铺子：先让面板里的账号各分享一次铺子，面板外的好友贴一次分享链接')
-                : `已扫描 ${shops.length} 个铺子${sellableCount ? `（含其它账号 ${sellableCount} 个）` : ''}，`
+                    : (friendListError
+                        ? `好友列表没读到（${friendListError}），先刷新好友列表再扫描`
+                        : `没有可比的铺子：只统计本账号好友的铺子，好友今天还没分享标识${skippedNonFriend ? `（已排除 ${skippedNonFriend} 个非好友的面板账号）` : ''}`))
+                : `已扫描 ${shops.length} 个铺子${poolSummary}，`
                     + `最高收购价 ${shops[0].totalPrice}`
+                    + (skippedNonFriend ? `；已排除 ${skippedNonFriend} 个非好友的面板账号` : '')
                     + (blockedShops.length ? `；本账号被限，${blockedShops.length} 家没查到（换账号再扫）` : ''),
             errorMessage: failureMessage,
             cached: false,

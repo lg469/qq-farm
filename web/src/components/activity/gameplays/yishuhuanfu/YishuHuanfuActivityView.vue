@@ -90,10 +90,12 @@ function shopLabel(entry: YshfFriendShop): string {
 function sourceLabel(entry: YshfFriendShop): string {
   if (entry.own)
     return '本人'
-  if (entry.via === 'panel')
-    return '面板账号'
   if (entry.via === 'friend')
     return '好友'
+  if (entry.via === 'manual' || entry.shareKeySource === 'manual')
+    return '手填标识'
+  if (entry.via === 'panel')
+    return '面板账号'
   return '知道 GID'
 }
 
