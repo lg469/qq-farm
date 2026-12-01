@@ -42,6 +42,7 @@ export interface AutomationConfig {
   farm?: boolean
   farm_harvest_tiangong?: boolean
   farm_push?: boolean
+  farm_illustrated?: boolean
   land_upgrade?: boolean
   friend?: boolean
   friend_auto_accept?: boolean
@@ -109,6 +110,8 @@ export interface PushChannelOption {
 }
 
 export const PUSH_CHANNEL_OPTIONS: PushChannelOption[] = [
+  // 邮箱：接收地址存在 endpoint 里，发件方走「系统设置 → 邮件服务（SMTP）」的全局配置。
+  { label: '邮箱', value: 'email', docUrl: '' },
   { label: 'Webhook(自定义接口)', value: 'webhook', docUrl: '' },
   { label: 'Qmsg 酱', value: 'qmsg', docUrl: 'https://qmsg.zendee.cn/' },
   { label: 'Server 酱', value: 'serverchan', docUrl: 'https://sct.ftqq.com/' },
@@ -177,6 +180,9 @@ export function isPushChannelConfigured(input?: Partial<OfflineChannelConfig>): 
     return false
   const endpoint = String(input.endpoint || '').trim()
   const token = String(input.token || '').trim()
+  // 邮箱渠道没有 token：按「至少有一个合法地址」判定，和 后端 isPushChannelConfigured 对齐。
+  if (channel === 'email')
+    return /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/.test(endpoint.split(/[,，;；\s]+/)[0] || '')
   if (channel === 'webhook')
     return endpoint.length > 0
   if (channel === 'dingtalk')

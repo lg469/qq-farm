@@ -20,6 +20,7 @@ export interface AutomationConfig extends RanchAutomationConfig {
   farm: boolean;
   farm_harvest_tiangong: boolean;
   farm_push: boolean;
+  farm_illustrated: boolean;
   land_upgrade: boolean;
   friend: boolean;
   friend_auto_accept: boolean;
@@ -178,11 +179,22 @@ export interface SystemConfig {
   deviceInfo: DeviceInfo;
 }
 
+/** 全局发件箱配置：所有「邮箱」推送渠道共用这一份。 */
+export interface SmtpConfig {
+  host: string;
+  port: number;
+  secure: boolean;
+  user: string;
+  pass: string;
+  fromName: string;
+}
+
 export interface GlobalConfig {
   accountConfigs: Record<string, AccountConfig>;
   defaultAccountConfig: AccountConfig;
   ui: UIConfig;
   loginSettings: LoginSettings;
   offlineReminder: OfflineReminder;
+  smtp: SmtpConfig;
   systemConfig: SystemConfig | null;
 }
