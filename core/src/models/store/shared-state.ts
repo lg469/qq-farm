@@ -82,6 +82,11 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         fertilizer_smart_seconds: 300,
         skip_own_weed_bug: true,
         show_manual_fertilizer: true,
+        solar_calendar_claim_events: true,
+        solar_calendar_claim_seasons: true,
+        solar_calendar_answer_quiz: true,
+        muge_claim_rewards: true,
+        muge_finish_survey: true,
         // 以薯换福按本项目保守默认：会改状态的自动动作全部关闭，由用户主动开启。
         yishu_claim_seed: false,
         yishu_share: false,

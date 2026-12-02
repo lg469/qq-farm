@@ -30,6 +30,7 @@ export interface AutomationConfig {
   ranch_friend_mosquito?: boolean
   ranch_task?: boolean
   ranch_illustrated?: boolean
+  ranch_muge?: boolean
   ranch_share?: boolean
   ranch_daily_benefit?: boolean
   ranch_check_minutes?: number
@@ -69,6 +70,11 @@ export interface AutomationConfig {
   mystery_shop_purchase_notify?: boolean
   skip_own_weed_bug?: boolean
   show_manual_fertilizer?: boolean
+  solar_calendar_claim_events?: boolean
+  solar_calendar_claim_seasons?: boolean
+  solar_calendar_answer_quiz?: boolean
+  muge_claim_rewards?: boolean
+  muge_finish_survey?: boolean
   yishu_claim_seed?: boolean
   yishu_share?: boolean
   yishu_auto_sell?: boolean

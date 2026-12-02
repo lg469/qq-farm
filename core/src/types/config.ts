@@ -47,6 +47,11 @@ export interface AutomationConfig extends RanchAutomationConfig {
   fertilizer_smart_seconds: number;
   skip_own_weed_bug: boolean;
   show_manual_fertilizer: boolean;
+  solar_calendar_claim_events: boolean;
+  solar_calendar_claim_seasons: boolean;
+  solar_calendar_answer_quiz: boolean;
+  muge_claim_rewards: boolean;
+  muge_finish_survey: boolean;
   // 以薯换福：领种子 / 分享 / 自动按好友收购价卖薯，数值项控制比价频率与分摊风险。
   yishu_claim_seed: boolean;
   yishu_share: boolean;
