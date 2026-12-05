@@ -68,7 +68,16 @@ export interface AutomationConfig {
   mystery_shop_allow_diamond?: boolean
   mystery_shop_arrival_notify?: boolean
   mystery_shop_purchase_notify?: boolean
+  rare_shop_auto_refresh?: boolean
+  rare_shop_allow_gold?: boolean
+  rare_shop_allow_diamond?: boolean
+  rare_shop_purchase_notify?: boolean
+  rare_shop_execute_time?: string
+  rare_shop_stagger_minutes?: number
+  rare_shop_only_missing_illustrated?: boolean
   skip_own_weed_bug?: boolean
+  /** 巡田时跳过清理农场里已放置的互动道具（烟花/兔子/大葱），留给农场主手动点燃。 */
+  skip_auto_social_cleanup?: boolean
   show_manual_fertilizer?: boolean
   solar_calendar_claim_events?: boolean
   solar_calendar_claim_seasons?: boolean
@@ -155,6 +164,7 @@ export interface OfflineConfig {
     offline: boolean
     mysteryArrival: boolean
     mysteryPurchase: boolean
+    rareShopPurchase: boolean
   }
   channel: string
   endpoint: string

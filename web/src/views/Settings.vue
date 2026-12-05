@@ -932,6 +932,7 @@ const localAutomationSettings = ref({
     mystery_shop_purchase_notify: false,
     fertilizer: 'none',
     skip_own_weed_bug: false,
+    skip_auto_social_cleanup: false,
     fertilizer_multi_season: false,
     fertilizer_land_types: [...defaultFertilizerLandTypes],
     fertilizer_smart_seconds: 300,
@@ -1003,6 +1004,7 @@ function syncLocalAutomationSettings() {
         mystery_shop_purchase_notify: false,
         fertilizer: 'none',
         skip_own_weed_bug: false,
+        skip_auto_social_cleanup: false,
         fertilizer_multi_season: false,
         fertilizer_land_types: [...allFertilizerLandTypes],
         fertilizer_smart_seconds: 300,
@@ -1050,6 +1052,7 @@ function syncLocalAutomationSettings() {
         mystery_shop_purchase_notify: false,
         fertilizer: 'none',
         skip_own_weed_bug: false,
+        skip_auto_social_cleanup: false,
         fertilizer_multi_season: false,
         fertilizer_land_types: [...allFertilizerLandTypes],
         fertilizer_smart_seconds: 300,
@@ -2549,6 +2552,9 @@ onBeforeUnmount(() => {
                         <BaseSwitch v-model="localOffline.notificationTypes.mysteryArrival" label="到货" />
                         <BaseSwitch v-model="localOffline.notificationTypes.mysteryPurchase" label="自动购买" />
                       </div>
+                    </div>
+                    <div class="notification-type-option">
+                      <BaseSwitch v-model="localOffline.notificationTypes.rareShopPurchase" label="稀有商店购买" />
                     </div>
                   </div>
                 </fieldset>
