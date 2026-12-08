@@ -357,8 +357,17 @@ function normalizeAutomationTime(value: unknown): string {
  * 返回 undefined 表示该键没有特殊归一化需求，走调用方的原逻辑。
  */
 function normalizeTypedAutomationValue(key: string, value: unknown, fallback: any): any {
+    if (key === 'fertilizer') return normalizeFertilizerMode(value, fallback);
+    if (key === 'fertilizer_land_types') return normalizeFertilizerLandTypes(value, fallback);
+    if (key.startsWith('ranch_')) return normalizeRanchSetting(key, value);
+    if (key === 'fertilizer_smart_seconds') return Math.max(30, Math.min(3600, Number(value) || 300));
     if (key === 'rare_shop_execute_time') return normalizeAutomationTime(value);
     if (key === 'rare_shop_stagger_minutes') return Math.max(0, Math.min(59, Math.floor(Number(value) || 0)));
+    // 以薯换福的数值/时间项：和上游一样在这里显式夹取，避免保存路径的 `!!value` 把它们折成 true。
+    if (key === 'yishu_scan_friend_limit') return Math.max(1, Math.min(200, Number.parseInt(String(value), 10) || fallback));
+    if (key === 'yishu_scan_interval_minutes') return Math.max(5, Math.min(720, Number.parseInt(String(value), 10) || fallback));
+    if (key === 'yishu_sell_min_count') return Math.max(1, Math.min(10000, Number.parseInt(String(value), 10) || fallback));
+    if (key === 'yishu_sell_after_time') return normalizeAutomationTime(value);
     if (key === 'close_friend_auto_interval_minutes') return Math.max(5, Math.min(1440, Number.parseInt(String(value), 10) || fallback));
     if (key === 'close_friend_auto_gids') {
         return Array.isArray(value)

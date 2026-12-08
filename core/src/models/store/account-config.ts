@@ -3,19 +3,19 @@ export {};
 
 const sharedState = require('./shared-state');
 const { assertEmailClaimHour } = require('../../utils/hour-of-day');
-const { normalizeRanchSetting, migrateRanchMarketAutomation } = require('../../config/ranch-automation');
+const { migrateRanchMarketAutomation } = require('../../config/ranch-automation');
 const { readKnownFriendGidsCache, writeKnownFriendGidsCache } = require('./gid-cache');
 
 const {
     globalConfig,
     normalizeAccountConfig,
     cloneAccountConfig,
-    normalizeFertilizerMode,
     normalizeFertilizerLandTypes,
     normalizeKnownFriendGids,
     normalizeKnownFriendGidSyncCooldownSec,
     normalizeFriendsListCacheTtlSec,
     normalizeEmailClaimHour,
+    normalizeAutomationValue,
     normalizeBagSeedPriority,
     normalizeBagSeedLandTypes,
     normalizeBagSeedFallbackStrategy,
@@ -144,17 +144,9 @@ function applyConfigSnapshot(snapshot: Record<string, any> | undefined, options:
     if (cfg.automation && typeof cfg.automation === 'object') {
         for (const [k, v] of Object.entries(migrateRanchMarketAutomation(cfg.automation))) {
             if ((next.automation as any)[k] === undefined) continue;
-            if (k === 'fertilizer') {
-                next.automation.fertilizer = normalizeFertilizerMode(v, next.automation.fertilizer);
-            } else if (k === 'fertilizer_land_types') {
-                (next.automation as any)[k] = normalizeFertilizerLandTypes(v, next.automation.fertilizer_land_types);
-            } else if (k.startsWith('ranch_')) {
-                (next.automation as any)[k] = normalizeRanchSetting(k, v);
-            } else if (k === 'fertilizer_smart_seconds') {
-                (next.automation as any)[k] = Math.max(30, Math.min(3600, Number(v) || 300));
-            } else {
-                (next.automation as any)[k] = !!v;
-            }
+            // 两处写入路径共用同一份归一：以前这里的 `!!v` 兜底会把多选 GID、执行间隔、
+            // 时段、以薯换福的数值项折成 true，下次读回来选中项就全没了。
+            (next.automation as any)[k] = normalizeAutomationValue(k, v, (next.automation as any)[k]);
         }
     }
 
