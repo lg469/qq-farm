@@ -1,6 +1,7 @@
 export {};
 const { findAccountByRef, normalizeAccountRef, resolveAccountId: resolveAccountIdByList } = require('../services/account-resolver');
 const { getSchedulerRegistrySnapshot } = require('../services/scheduler');
+const { getAccountRuntimeState, setAccountRuntimeState } = require('../services/account-runtime-state');
 
 interface DataProviderOptions {
     workers: Record<string, any>;
@@ -505,6 +506,16 @@ function createDataProvider(options: DataProviderOptions) {
             data.accounts.forEach((a: any) => {
                 const worker = workers[a.id];
                 a.running = !!worker;
+                // 账号维度的真实状态：登录中 / 等待重登 / 运行中 / 已掉线 / 停止中 / 已停止。
+                // 账本没记录时按有无子进程回落到「运行中 / 已停止」，与旧版字段语义一致。
+                const runtime = getAccountRuntimeState(a.id);
+                if (runtime) {
+                    a.runtimeState = runtime.state;
+                    a.reloginAt = runtime.state === 'relogin_waiting' ? runtime.reloginAt : 0;
+                } else {
+                    a.runtimeState = a.running ? 'running' : 'stopped';
+                    a.reloginAt = 0;
+                }
                 if (worker && worker.status && worker.status.status && worker.status.status.name) {
                     a.nick = worker.status.status.name;
                 }
@@ -527,7 +538,14 @@ function createDataProvider(options: DataProviderOptions) {
             const accountId = resolveAccountRefId(accountRef);
             const acc = findAccountByAnyRef(accountId || accountRef);
             if (!acc) return false;
-            if (accountId) await stopWorker(acc);
+            if (accountId) {
+                const hadWorker = !!workers[accountId];
+                await stopWorker(acc);
+                if (!hadWorker) {
+                    // 本来就没在跑：不会有进程退出事件来收尾，直接把状态落成「已停止」。
+                    setAccountRuntimeState(accountId, 'stopped');
+                }
+            }
             return true;
         },
 

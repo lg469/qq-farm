@@ -96,8 +96,6 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         solar_calendar_claim_events: true,
         solar_calendar_claim_seasons: true,
         solar_calendar_answer_quiz: true,
-        muge_claim_rewards: true,
-        muge_finish_survey: true,
         // 以薯换福按本项目保守默认：会改状态的自动动作全部关闭，由用户主动开启。
         yishu_claim_seed: false,
         yishu_share: false,
@@ -115,6 +113,12 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         yishu_sell_min_count: 1,
         // 默认 14:00 开始卖：这个点好友大多已分享、暴击加成齐全，报价更高；空串 = 不限时段。
         yishu_sell_after_time: '14:00',
+        // 密友自动化默认关闭；开启后也只对用户显式选定的密友放道具。
+        close_friend_auto_enabled: false,
+        close_friend_auto_interval_minutes: 30,
+        close_friend_auto_gids: [],
+        close_friend_auto_place_item: true,
+        close_friend_auto_claim_reward: true,
     },
     plantingStrategy: 'max_exp',
     preferredSeedId: 0,
@@ -333,6 +337,37 @@ function parseYishuSwitch(value: unknown, fallback: boolean): boolean {
     return Boolean(value);
 }
 
+/** HH:MM 时间项归一：空串/非法值一律当「不限时段」，不能被 !!v 折成 true。 */
+function normalizeAutomationTime(value: unknown): string {
+    const raw = String(value ?? '').trim();
+    if (!raw) return '';
+    const match = /^(\d{1,2})\s*[:：]\s*(\d{1,2})$/.exec(raw);
+    if (!match) return '';
+    const hour = Number(match[1]);
+    const minute = Number(match[2]);
+    if (!Number.isFinite(hour) || !Number.isFinite(minute)) return '';
+    const hh = Math.max(0, Math.min(23, hour));
+    const mm = Math.max(0, Math.min(59, minute));
+    return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+/**
+ * 上游集中式归一化的本地等价实现：给内联写入路径补上稀有商店/密友自动化的类型化字段。
+ * 这些字段是字符串/数字/数组，走通用的 !!value 会被折成 true，再读回来会显示异常。
+ * 返回 undefined 表示该键没有特殊归一化需求，走调用方的原逻辑。
+ */
+function normalizeTypedAutomationValue(key: string, value: unknown, fallback: any): any {
+    if (key === 'rare_shop_execute_time') return normalizeAutomationTime(value);
+    if (key === 'rare_shop_stagger_minutes') return Math.max(0, Math.min(59, Math.floor(Number(value) || 0)));
+    if (key === 'close_friend_auto_interval_minutes') return Math.max(5, Math.min(1440, Number.parseInt(String(value), 10) || fallback));
+    if (key === 'close_friend_auto_gids') {
+        return Array.isArray(value)
+            ? [...new Set(value.map(gid => String(gid).trim()).filter(gid => /^[1-9]\d*$/.test(gid)))]
+            : [];
+    }
+    return undefined;
+}
+
 function cloneAccountConfig(base: Partial<AccountConfig> = DEFAULT_ACCOUNT_CONFIG): AccountConfig {
     const srcAutomation = (base && base.automation && typeof base.automation === 'object')
         ? migrateRanchMarketAutomation(base.automation)
@@ -364,19 +399,13 @@ function cloneAccountConfig(base: Partial<AccountConfig> = DEFAULT_ACCOUNT_CONFI
             continue;
         }
         if (key === 'yishu_sell_after_time' && srcAutomation[key] !== undefined) {
-            // "HH:MM" 是字符串项，走下面的 !!v 会被折成 true，时间闸门直接失效。
-            const raw = String(srcAutomation[key] ?? '').trim();
-            const match = /^(\d{1,2})\s*[:：]\s*(\d{1,2})$/.exec(raw);
-            if (!match) {
-                automation[key] = '';
-            } else {
-                const hh = Math.max(0, Math.min(23, Number(match[1])));
-                const mm = Math.max(0, Math.min(59, Number(match[2])));
-                automation[key] = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
-            }
+            automation[key] = normalizeAutomationTime(srcAutomation[key]);
             continue;
         }
-        if (srcAutomation[key] !== undefined) (automation as any)[key] = (srcAutomation as any)[key];
+        if (srcAutomation[key] !== undefined) {
+            const typed = normalizeTypedAutomationValue(key, srcAutomation[key], automation[key]);
+            (automation as any)[key] = typed === undefined ? (srcAutomation as any)[key] : typed;
+        }
     }
 
     const rawBlacklist: number[] = Array.isArray(base.friendBlacklist) ? base.friendBlacklist : [];
@@ -461,18 +490,10 @@ function normalizeAccountConfig(input: unknown, fallback: AccountConfig = accoun
             } else if (k === 'yishu_sell_min_count') {
                 (cfg.automation as any)[k] = Math.max(1, Math.min(10000, Number.parseInt(String(v), 10) || 1));
             } else if (k === 'yishu_sell_after_time') {
-                // "HH:MM" 是字符串项，走下面的 !!v 会被折成 true，时间闸门直接失效。
-                const raw = String(v ?? '').trim();
-                const match = /^(\d{1,2})\s*[:：]\s*(\d{1,2})$/.exec(raw);
-                if (!match) {
-                    (cfg.automation as any)[k] = '';
-                } else {
-                    const hh = Math.max(0, Math.min(23, Number(match[1])));
-                    const mm = Math.max(0, Math.min(59, Number(match[2])));
-                    (cfg.automation as any)[k] = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
-                }
+                (cfg.automation as any)[k] = normalizeAutomationTime(v);
             } else {
-                (cfg.automation as any)[k] = !!v;
+                const typed = normalizeTypedAutomationValue(k, v, (cfg.automation as any)[k]);
+                (cfg.automation as any)[k] = typed === undefined ? !!v : typed;
             }
         }
     }
@@ -749,6 +770,15 @@ function loadGlobalConfig(): void {
     }
 }
 
+/**
+ * 上游同名导出的兼容实现：类型化字段交给 normalizeTypedAutomationValue，
+ * 其余键沿用本地内联路径的 !!value 语义。供测试与外部调用按上游契约使用。
+ */
+function normalizeAutomationValue(key: string, value: unknown, current: any): any {
+    const typed = normalizeTypedAutomationValue(key, value, current);
+    return typed === undefined ? !!value : typed;
+}
+
 module.exports = {
     // File paths
     STORE_FILE,
@@ -791,6 +821,7 @@ module.exports = {
     normalizeAutoAcceptHarvestStealHarvest,
     normalizeAutoAcceptHarvestStealSteal,
     normalizeAccountConfig,
+    normalizeAutomationValue,
     cloneAccountConfig,
     resolveAccountId,
     loadGlobalConfig,

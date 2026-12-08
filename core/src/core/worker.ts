@@ -24,6 +24,7 @@ const { checkDailyShareStatus, getShareDailyState } = require('../services/share
 const { refreshActivityWindows } = require('../services/activity-windows');
 const { isRareShopAutomationEnabled } = require('../services/rare-shop-auto');
 const { startYishuTimer } = require('../services/yishuhuanfu-auto');
+const { startCloseFriendTimer } = require('../services/close-friend-auto');
 const { resetSessionGains, recordOperation, initStatsWithPersistence, saveStats } = require('../services/stats');
 const { initStatusBar, setStatusPlatform, statusData } = require('../services/status');
 const { setRecordGoldExpHook } = require('../services/status');
@@ -563,6 +564,7 @@ function startBusinessLoops(): void {
     startMysteryShopTimer();
     startRareShopTimer();
     startYishuTimer(workerScheduler, () => loginReady);
+    startCloseFriendTimer(workerScheduler, () => loginReady);
 }
 
 function runMysteryShopTick(): Promise<void> {
@@ -668,6 +670,7 @@ function applyRuntimeConfig(snapshot: any, syncNow: boolean = false): number {
                 });
             }
             startYishuTimer(workerScheduler, () => loginReady);
+            startCloseFriendTimer(workerScheduler, () => loginReady);
         }
     }
 
