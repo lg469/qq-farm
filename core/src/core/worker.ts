@@ -23,6 +23,7 @@ const { createScheduler, getSchedulerRegistrySnapshot } = require('../services/s
 const { checkDailyShareStatus, getShareDailyState } = require('../services/share');
 const { refreshActivityWindows } = require('../services/activity-windows');
 const { isRareShopAutomationEnabled } = require('../services/rare-shop-auto');
+const { createSolarCalendarAutomation, isSolarCalendarAutomationEnabled, SOLAR_CALENDAR_CHECK_INTERVAL_MS } = require('../services/solar-calendar-auto');
 const { startYishuTimer } = require('../services/yishuhuanfu-auto');
 const { startCloseFriendTimer } = require('../services/close-friend-auto');
 const { resetSessionGains, recordOperation, initStatsWithPersistence, saveStats } = require('../services/stats');
@@ -52,7 +53,11 @@ interface WorkerRuntimeConfig {
 
 const workerConfig = CONFIG as WorkerRuntimeConfig;
 
-// 稀有商店 30 分钟一轮，相位取 7 分钟，避开神秘商人(37)。
+// 节令(30min)、神秘商人(2h) 都在登录就绪那一刻注册，周期互为整数倍，
+// 所以每隔 2 小时必然在同一秒一起到期 —— 2026-10-22 那次掉线前的 peak=10/s 正好落在 T0+4h 整。
+// 偏移取对 30min 互不重合的分钟数（19 / 37 ≡ 19 / 7），之后任何一秒都只有一个任务到期。
+const SOLAR_CALENDAR_CHECK_PHASE_MS = 19 * 60 * 1000;
+// 稀有商店 30 分钟一轮，相位取 7 分钟，避开节令(19)/神秘商人(37)。
 const RARE_SHOP_CHECK_PHASE_MS = 7 * 60 * 1000;
 if (parentPort && workerData && workerData.accountId && !process.env.FARM_ACCOUNT_ID) {
     process.env.FARM_ACCOUNT_ID = String(workerData.accountId);
@@ -563,8 +568,53 @@ function startBusinessLoops(): void {
     startDailyRoutineTimer(false);
     startMysteryShopTimer();
     startRareShopTimer();
+    startSolarCalendarTimer();
     startYishuTimer(workerScheduler, () => loginReady);
     startCloseFriendTimer(workerScheduler, () => loginReady);
+}
+
+let solarCalendarAutomation: any = null;
+
+async function runSolarCalendarTick(): Promise<void> {
+    if (!loginReady) return;
+    const automation = getAutomation() || {};
+    if (!isSolarCalendarAutomationEnabled(automation)) return;
+    if (!solarCalendarAutomation) {
+        const { getSolarCalendar, operateSolarCalendar } = require('../services/solar-calendar');
+        const { getServerTimeSec } = require('../utils/utils');
+        solarCalendarAutomation = createSolarCalendarAutomation({
+            getSolarCalendar,
+            operateSolarCalendar,
+            getServerTimeSec,
+            log,
+        });
+    }
+    try {
+        await solarCalendarAutomation.runSolarCalendarAutomation({
+            claimEvents: automation.solar_calendar_claim_events === true,
+            claimSeasons: automation.solar_calendar_claim_seasons === true,
+            answerQuiz: automation.solar_calendar_answer_quiz === true,
+        });
+    } catch (e: any) {
+        log('活动', `节令日历自动任务失败: ${e.message}`, { module: 'activity', event: '节令日历自动', result: 'error' });
+    }
+}
+
+function stopSolarCalendarTimer(): void {
+    workerScheduler.clear('solar_calendar_initial');
+    workerScheduler.clear('solar_calendar_interval');
+}
+
+function startSolarCalendarTimer(): void {
+    stopSolarCalendarTimer();
+    if (!loginReady || !isSolarCalendarAutomationEnabled(getAutomation())) return;
+    // 150s 而不是和奶茶一样的 90s：两个首跑同秒会一起抢锁，把登录后第一次读取挤成一波突发。
+    workerScheduler.setTimeoutTask('solar_calendar_initial', 150000, () => {
+        runExclusiveAutomationTask('solar_calendar', runSolarCalendarTick).catch(() => null);
+    });
+    workerScheduler.setIntervalTask('solar_calendar_interval', SOLAR_CALENDAR_CHECK_INTERVAL_MS, () => {
+        runExclusiveAutomationTask('solar_calendar', runSolarCalendarTick).catch(() => null);
+    }, { phaseMs: SOLAR_CALENDAR_CHECK_PHASE_MS });
 }
 
 function runMysteryShopTick(): Promise<void> {
@@ -663,6 +713,7 @@ function applyRuntimeConfig(snapshot: any, syncNow: boolean = false): number {
 
             startMysteryShopTimer();
             startRareShopTimer();
+            startSolarCalendarTimer();
             if (require('../services/rare-shop-auto').rareShopConfigChanged(prevAuto, nextAuto)) {
                 workerScheduler.setTimeoutTask('rare_shop_after_save', 800, () => {
                     if (!loginReady || !isRareShopAutomationEnabled(getAutomation())) return;
