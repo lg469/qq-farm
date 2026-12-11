@@ -26,6 +26,7 @@ const { isRareShopAutomationEnabled } = require('../services/rare-shop-auto');
 const { createSolarCalendarAutomation, isSolarCalendarAutomationEnabled, SOLAR_CALENDAR_CHECK_INTERVAL_MS } = require('../services/solar-calendar-auto');
 const { startYishuTimer } = require('../services/yishuhuanfu-auto');
 const { startCloseFriendTimer } = require('../services/close-friend-auto');
+const { startTravelTimer } = require('../services/travel-auto');
 const { resetSessionGains, recordOperation, initStatsWithPersistence, saveStats } = require('../services/stats');
 const { initStatusBar, setStatusPlatform, statusData } = require('../services/status');
 const { setRecordGoldExpHook } = require('../services/status');
@@ -571,6 +572,7 @@ function startBusinessLoops(): void {
     startSolarCalendarTimer();
     startYishuTimer(workerScheduler, () => loginReady);
     startCloseFriendTimer(workerScheduler, () => loginReady);
+    startTravelTimer(workerScheduler, () => loginReady);
 }
 
 let solarCalendarAutomation: any = null;
@@ -722,6 +724,7 @@ function applyRuntimeConfig(snapshot: any, syncNow: boolean = false): number {
             }
             startYishuTimer(workerScheduler, () => loginReady);
             startCloseFriendTimer(workerScheduler, () => loginReady);
+            startTravelTimer(workerScheduler, () => loginReady);
         }
     }
 
@@ -1357,11 +1360,25 @@ async function handleApiCall(msg: any): Promise<void> {
                 case 'claimTravelLetter':
                     result = await require('../services/activity-center').claimTravelLetter();
                     break;
+                case 'claimTravelSettle':
+                    result = await require('../services/activity-center').claimTravelSettle();
+                    break;
+                case 'buyTravelFood':
+                    result = await require('../services/activity-center').buyTravelFood(undefined, args[0], args[1]);
+                    break;
                 case 'withdrawTravelDog':
                     result = await require('../services/activity-center').withdrawTravelDog();
                     break;
                 case 'deployTravelDog':
-                    result = await require('../services/activity-center').deployTravelDog(args[0]);
+                    // 服务层签名是 (accountId, dogId)，accountId 由 worker 持有，
+                    // 这里必须显式占位，否则 dogId 会被塞进 accountId 槽变成 undefined。
+                    result = await require('../services/activity-center').deployTravelDog(undefined, args[0]);
+                    break;
+                case 'unlockTravelCard':
+                    result = await require('../services/activity-center').unlockTravelCard(undefined, args[0]);
+                    break;
+                case 'getTravelCardHolders':
+                    result = await require('../services/activity-center').getTravelCardHolders(args[0]);
                     break;
                 case 'giftQixiSachet':
                     result = await require('../services/activity-center').giftQixiSachet(args[0], args[1]);

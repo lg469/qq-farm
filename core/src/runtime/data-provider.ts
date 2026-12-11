@@ -243,8 +243,21 @@ function createDataProvider(options: DataProviderOptions) {
         ),
         claimTravelInitialItem: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimTravelInitialItem'),
         claimTravelLetter: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimTravelLetter'),
+        /** 领取游历结算 / 游历日记奖励（TravelService.ClaimSettle，空请求） */
+        claimTravelSettle: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimTravelSettle'),
+        /** 行囊食物购买：goods_id 来自 Goods.json，num 是购买份数 */
+        buyTravelFood: (accountRef: string, goodsId: unknown, count: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'buyTravelFood', goodsId, count)
+        ),
         withdrawTravelDog: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'withdrawTravelDog'),
         deployTravelDog: (accountRef: string, dogId: unknown) => callWorkerApi(resolveAccountRefId(accountRef), 'deployTravelDog', dogId),
+        /** 明信片碎片解锁 / 好友持卡查询（CardBookService） */
+        unlockTravelCard: (accountRef: string, cardId: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'unlockTravelCard', cardId)
+        ),
+        getTravelCardHolders: (accountRef: string, cardId: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'getTravelCardHolders', cardId)
+        ),
         giftQixiSachet: (accountRef: string, friendGid: unknown, messageTextId: unknown = 15) => (
             callWorkerApi(resolveAccountRefId(accountRef), 'giftQixiSachet', friendGid, messageTextId)
         ),

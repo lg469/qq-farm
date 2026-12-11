@@ -6,8 +6,6 @@ import { GRAY_FILTER, travelAsset } from './assets'
 const props = defineProps<{
   activity: TravelActivityDto | null
   pending?: Record<string, boolean>
-  actionError?: string
-  notice?: string
   /** 接受邀请后待出发的同游伙伴，出发时原样带给服务端 */
   companion?: { uid: string, inviteCode: string, nickname: string } | null
   /** 当前账号头像/昵称：旅行中要与同行好友一起展示，区分单人和结伴 */
@@ -15,19 +13,30 @@ const props = defineProps<{
   selfName?: string
   /** 已领取的信件记录（服务端领完即删，本地留档） */
   letterLog?: TravelLetterLogDto[]
+  /** main = 出行准备；coop = 拆出来的同游页（结构共用，样式不必复制） */
+  section?: 'main' | 'coop'
 }>()
 const emit = defineEmits<{
-  place: [{ foodId: string, foodCount: number, toyId: string, dogId: string, companionUid?: string, inviteCode?: string }]
+  'place': [{ foodId: string, foodCount: number, toyId: string, dogId: string, companionUid?: string, inviteCode?: string }]
+  /** 先收回看家的狗再出发（守护与旅行互斥） */
+  'recall-place': [{ foodId: string, foodCount: number, toyId: string, dogId: string, companionUid?: string, inviteCode?: string }]
   'withdraw-dog': []
   'deploy-dog': [string]
   'claim-letter': []
-  invite: [uid: string]
-  accept: [uid: string]
-  reject: [uid: string]
-  initial: []
-  join: [{ uid: string, inviteCode: string, nickname: string }]
-  unjoin: []
+  /** 归家后「游历结算 → 领取」（TravelService.ClaimSettle） */
+  'claim-settle': []
+  /** 行囊食物库存为 0 时，点卡片打开购买弹层，确认后带 goods_id + 份数购买 */
+  'buy-food': [{ goodsId: string, count: number }]
+  'invite': [uid: string]
+  'accept': [uid: string]
+  'reject': [uid: string]
+  'initial': []
+  'join': [{ uid: string, inviteCode: string, nickname: string }]
+  'unjoin': []
 }>()
+
+/** 看板底图：extraRes 的 petTravelRecord/topBg，铺满后由 CSS 遮罩淡化成水印 */
+const heroArt = `url("${travelAsset('img_petTravelRecord_topBg')}")`
 
 const foodId = ref('')
 /** 食物份数：每份按 travelMinutes 叠加（实测 2 份宠物香肠 = 8 小时） */
@@ -38,16 +47,30 @@ const inviteUid = ref('')
 const nowTick = ref(Date.now())
 
 let timer: ReturnType<typeof setInterval> | null = null
-timer = setInterval(() => { nowTick.value = Date.now() }, 1000)
-onUnmounted(() => { if (timer) clearInterval(timer) })
+timer = setInterval(() => {
+  nowTick.value = Date.now()
+}, 1000)
+onUnmounted(() => {
+  if (timer)
+    clearInterval(timer)
+})
 
 const foods = computed<TravelFoodDto[]>(() => props.activity?.foods ?? [])
 const toys = computed(() => props.activity?.toys ?? [])
 const dogs = computed(() => props.activity?.dogs ?? [])
 const trip = computed(() => props.activity?.trip ?? null)
-const running = computed(() => trip.value?.status === 1)
+/**
+ * 是否真的在旅行：只看 dog_states 的 state=2（服务层映射为 busy）。
+ * status 是行程序号（第 1 次=1、第 2 次=2，领完结算=0），不是状态枚举：
+ * 归家待结算时 status 仍是上一次的序号，混进 running 会让领取按钮永远出不来。
+ */
+const running = computed(() => dogs.value.some(dog => dog.busy))
+/** 归家后弹出的「游历结算」待领：结算单 cities 非空且无已领标记（服务端算好下发） */
+const settlePending = computed(() => !running.value && props.activity?.settlePending === true)
 /** 本次出行的宠物犬（用它的头像替代文字占位） */
-const runningDog = computed(() => dogs.value.find(dog => dog.id === String(trip.value?.dogId || '')) || null)
+const runningDog = computed(() => dogs.value.find(dog => dog.busy) || dogs.value.find(dog => dog.id === String(trip.value?.dogId || '')) || null)
+/** 回家休息中的狗：旅行归来要歇，顶部卡片同时给出休息倒计时 */
+const restingDog = computed(() => dogs.value.find(dog => isResting(dog) && !dog.busy) || null)
 /** 出行中的狗名：优先用配置名（牧羊犬），回退到后端 dogName，最后才是占位 */
 const runningDogName = computed(() => runningDog.value?.name || trip.value?.dogName || '宠物')
 /** 顶部标题与副标题：直接说清「哪只狗在旅行/在家」，不再出现 90002 这种编号 */
@@ -64,7 +87,15 @@ const missingMates = computed(() => Math.max(0, companionCount.value - mates.val
 
 /** 未出行时「宠物」栏显示当前选中的那只，出行中显示真正在路上的那只 */
 const selectedDogName = computed(() => dogs.value.find(dog => dog.id === dogId.value)?.name || '—')
-const factsDogName = computed(() => running.value ? runningDogName.value : selectedDogName.value)
+const factsDogName = computed(() => {
+  if (running.value || settlePending.value)
+    return runningDogName.value
+  if (restingDog.value)
+    return restingDog.value.name
+  if (guardDog.value)
+    return guardDog.value.name
+  return selectedDogName.value
+})
 
 /** 宠物寄回来的信：state=1 待领取（旅游途中/归来都可能寄） */
 const letters = computed(() => (props.activity?.letters ?? []).filter(letter => letter.state === 1))
@@ -110,27 +141,49 @@ function clockText(sec: number) {
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
-const heroTitle = computed(() => running.value ? `${runningDogName.value}正在旅途中` : '宠物在家等你')
+const heroTitle = computed(() => {
+  if (running.value)
+    return `${runningDogName.value}旅行中`
+  if (settlePending.value)
+    return `${runningDogName.value}旅行归来`
+  if (restingDog.value)
+    return `${restingDog.value.name}休息中`
+  if (guardDog.value)
+    return `${guardDog.value.name}守护中`
+  return '宠物在家等你'
+})
+/** 顶部副标题：旅行给归家倒计时，休息给恢复倒计时，和游戏内状态一一对应 */
 const heroSubtitle = computed(() => {
-  if (!running.value)
-    return '选好食物和玩具就能出发'
-  const minutes = trip.value?.travelMinutes ?? 0
-  return `已出门 ${durationText(minutes * 60)}，返回后带回明信片`
+  if (running.value)
+    return `还需 ${durationText(remaining.value)} 归来，归家后带回明信片`
+  if (settlePending.value)
+    return '游历结算待领取，领完奖励才能再次出发'
+  if (restingDog.value)
+    return `还需 ${durationText(restLeft(restingDog.value))} 恢复，结束后可再次出发`
+  if (guardDog.value)
+    return '守护中，先收回才能安排旅行'
+  return '选好食物和玩具就能出发'
 })
 
 watch(() => props.activity, (value) => {
-  if (!value)
+  if (!value) {
     return
-  if (!foodId.value || !foodUsable(value.foods.find(food => food.id === foodId.value)))
+  }
+  if (!foodId.value || !foodUsable(value.foods.find(food => food.id === foodId.value))) {
     foodId.value = value.foods.find(food => food.owned > 0 && food.unlocked)?.id
       || value.foods.find(food => food.owned > 0)?.id
       || ''
-  if (!toyId.value)
-    toyId.value = value.toys[0]?.id || ''
-  if (!dogId.value || dogBlocked(value.dogs.find(dog => dog.id === dogId.value)).value)
-    dogId.value = value.dogs.find(dog => dog.unlocked && !dog.busy && !dog.guarding)?.id
+  }
+  if (!toyId.value || !(Number(value.toys.find(toy => toy.id === toyId.value)?.count ?? 0) > 0)) {
+    toyId.value = value.toys.find(toy => Number(toy.count) > 0)?.id || ''
+  }
+  if (!dogId.value || dogBlocked(value.dogs.find(dog => dog.id === dogId.value)).value) {
+    // 休息倒计时未走完的也不预选：服务端会拒绝让休息中的狗出发
+    dogId.value = value.dogs.find(dog => dog.unlocked && !dog.busy && !dog.guarding
+      && !dog.resting && !(dog.restRemainingSec > 0))?.id
       || value.trip.dogId
       || ''
+  }
 }, { immediate: true })
 
 /** 食物能不能选：库存 > 0 且已解锁（买不了的情况下只能提示）。 */
@@ -148,11 +201,48 @@ function dogBlocked(dog?: TravelDogDto | null): { value: boolean, reason: string
     return { value: true, reason: '守护中' }
   if (dog.busy)
     return { value: true, reason: '旅行中' }
-  if (dog.pendingClaim)
-    return { value: true, reason: '待结算' }
+  // 旅行回来要休息，休息中不能出游（服务端同样拒绝），界面给倒计时
+  if (isResting(dog))
+    return { value: true, reason: `休息中 ${restClock(restLeft(dog))}` }
   if (dog.fatigued)
     return { value: true, reason: '疲劳中' }
   return { value: false, reason: '' }
+}
+
+/** 服务端给的是加载时刻的服务器时间，这里用本地时钟往前推，保证倒计时不掉线。 */
+const loadedAt = ref(Date.now())
+watch(() => props.activity, () => {
+  loadedAt.value = Date.now()
+}, { immediate: true })
+const tickSinceLoad = computed(() => Math.max(0, Math.floor((nowTick.value - loadedAt.value) / 1000)))
+
+/** 休息剩余秒数：以服务端下发的结束时间戳为准，再按本地 tick 递减 */
+function restLeft(dog: TravelDogDto): number {
+  const end = dog.restEndTime || 0
+  if (!end)
+    return dog.restRemainingSec || 0
+  const nowSec = (props.activity?.serverTime ?? 0) + tickSinceLoad.value
+  return Math.max(0, end - nowSec)
+}
+
+/**
+ * 是否休息中：state=3 或「休息结束时间戳还没到」都算。
+ * 2026-12-11「旅行首页看板狗狗怎么展示.har」实测：90003 的 owned_dogs.field 2
+ * 是未来的 1796998839，但 dog_states 已经是 0；只看 state 会把还在休息倒计时的狗
+ * 当成可出游，服务端却会拒绝。看板、狗卡、自动化三处统一用这个判定。
+ */
+function isResting(dog?: TravelDogDto | null): boolean {
+  return !!dog && (dog.resting === true || restLeft(dog) > 0)
+}
+
+/** 倒计时短格式：3:55:29 */
+function restClock(sec: number) {
+  const total = Math.max(0, Math.floor(sec))
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const seconds = total % 60
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${hours}:${pad(minutes)}:${pad(seconds)}`
 }
 
 /**
@@ -167,7 +257,7 @@ function dogTone(dog: TravelDogDto): DogTone {
     return 'guard'
   if (dog.busy)
     return 'trip'
-  if (dog.pendingClaim || dog.fatigued)
+  if (isResting(dog) || dog.fatigued)
     return 'rest'
   return 'idle'
 }
@@ -179,18 +269,18 @@ function dogTone(dog: TravelDogDto): DogTone {
  * 也可以对空闲的这只调用 DeployDog 启用看护 —— 守护与旅行只对同一只狗互斥。
  * 已有守护狗时不再显示其它狗的入口，避免误切守护位。
  */
-function canGuard(dog: TravelDogDto): boolean {
-  if (!dog || !dog.unlocked)
-    return false
-  if (dog.guarding || dog.busy || dog.pendingClaim || dog.fatigued)
-    return false
-  return !guardDog.value
-}
-
 const guardDog = computed(() => {
   const id = String(props.activity?.guardDogId || '')
   return id ? dogs.value.find(dog => dog.id === id) || null : null
 })
+
+function canGuard(dog: TravelDogDto): boolean {
+  if (!dog || !dog.unlocked)
+    return false
+  if (dog.guarding || dog.busy || isResting(dog) || dog.fatigued)
+    return false
+  return !guardDog.value
+}
 
 const level = computed(() => props.activity?.level || 1)
 const exp = computed(() => props.activity?.exp || 0)
@@ -216,6 +306,58 @@ watch(selectedFood, () => {
     foodCount.value = maxPortion.value
 })
 
+/**
+ * 已解锁且上架商店的食物随时可买，和库存无关——买过一份后仍要能继续补货。
+ * 未解锁只显示等级条件，不开放购买。
+ */
+function canBuyFood(food?: TravelFoodDto | null): boolean {
+  return !!food && food.unlocked && !!food.shop?.goodsId && food.price > 0
+}
+
+const buyTargetId = ref('')
+const buyFoodTarget = computed<TravelFoodDto | null>(() => (
+  buyTargetId.value ? foods.value.find(food => food.id === buyTargetId.value) ?? null : null
+))
+const buyCount = ref(1)
+const buyMax = computed(() => Math.max(1, Number(buyFoodTarget.value?.shop?.oneBuyCount) || 99))
+const buyTotal = computed(() => (buyFoodTarget.value?.price || 0) * buyCount.value)
+const buyCurrency = computed(() => buyFoodTarget.value?.currency || (buyFoodTarget.value?.shop?.currencyId === '1004' ? '钻石' : '金币'))
+const buyBalance = computed(() => {
+  const wallet = props.activity?.wallet
+  if (buyCurrency.value === '钻石')
+    return Number(wallet?.diamond || 0)
+  if (buyCurrency.value === '金豆豆')
+    return Number(wallet?.goldBean || 0)
+  return Number(wallet?.gold || 0)
+})
+const buyEnough = computed(() => buyBalance.value >= buyTotal.value)
+
+function openBuy(food: TravelFoodDto) {
+  if (!canBuyFood(food))
+    return
+  buyTargetId.value = food.id
+  buyCount.value = 1
+}
+function closeBuy() {
+  buyTargetId.value = ''
+}
+function confirmBuy() {
+  const target = buyFoodTarget.value
+  if (!target || !canBuyFood(target) || props.pending?.buyFood)
+    return
+  emit('buy-food', { goodsId: String(target.shop?.goodsId), count: buyCount.value })
+  closeBuy()
+}
+
+/** 1 万 / 20 这种标价：大数按中文习惯压缩，弹层里仍显示精确总价。 */
+function priceText(value: number): string {
+  const n = Math.max(0, Math.floor(value))
+  if (n >= 10000 && n % 10000 === 0)
+    return `${n / 10000}万`
+  return n.toLocaleString('zh-CN')
+}
+
+/** 点卡片只做选中；购买走卡片上独立的「购买」按钮。 */
 function selectFood(food: TravelFoodDto) {
   if (!foodUsable(food))
     return
@@ -264,14 +406,25 @@ const progress = computed(() => {
     return 0
   return Math.min(100, Math.max(0, ((minutes * 60 - remaining.value) / (minutes * 60)) * 100))
 })
-const clock = computed(() => {
-  const total = remaining.value
-  const hours = Math.floor(total / 3600)
-  const minutes = Math.floor((total % 3600) / 60)
-  const seconds = total % 60
+function countClock(total: number) {
+  const sec = Math.max(0, Math.floor(total))
+  const hours = Math.floor(sec / 3600)
+  const minutes = Math.floor((sec % 3600) / 60)
+  const seconds = sec % 60
   const pad = (value: number) => String(value).padStart(2, '0')
   return hours > 0 ? `${pad(hours)}:${pad(minutes)}:${pad(seconds)}` : `${pad(minutes)}:${pad(seconds)}`
+}
+/** 顶部倒计时：旅行中显示归家倒计时，休息中显示恢复倒计时 */
+const heroClock = computed(() => {
+  if (running.value)
+    return countClock(remaining.value)
+  if (restingDog.value)
+    return countClock(restLeft(restingDog.value))
+  return ''
 })
+/** 宠物栏状态标签：和狗卡、标题用同一套判断，杜绝上下表述不一 */
+const heroTag = computed(() => running.value ? '旅行中' : settlePending.value ? '结算待领' : restingDog.value ? '休息中' : guardDog.value ? '守护中' : '在家')
+const heroTone = computed(() => running.value || settlePending.value ? 'go' : restingDog.value || guardDog.value ? 'rest' : 'home')
 
 const received = computed<TravelInviteDto[]>(() => props.activity?.invites.received ?? [])
 const inviteCode = computed(() => props.activity?.invites.inviteCode ?? '')
@@ -298,11 +451,6 @@ function inviteState(state: number) {
     return '疲劳中'
   return '不可邀请'
 }
-
-/** 服务端给的是加载时刻的服务器时间，这里用本地时钟往前推，保证倒计时不掉线。 */
-const loadedAt = ref(Date.now())
-watch(() => props.activity, () => { loadedAt.value = Date.now() }, { immediate: true })
-const tickSinceLoad = computed(() => Math.max(0, Math.floor((nowTick.value - loadedAt.value) / 1000)))
 
 /** 好友已旅行时长：后端算好 elapsedSec，前端只加本地流逝的秒数。 */
 function elapsedOf(row: TravelInviteDto) {
@@ -361,17 +509,39 @@ function inviteFriend(uid: string) {
   emit('invite', uid)
 }
 
-function submitPlace() {
-  if (!foodId.value || !toyId.value || !dogId.value)
-    return
-  emit('place', {
+/** 出发前还有看家的狗时，先问一句再收回（游戏里就是这个弹窗） */
+const recallAsk = ref(false)
+
+function placePayload() {
+  return {
     foodId: foodId.value,
     foodCount: foodCount.value,
     toyId: toyId.value,
     dogId: dogId.value,
     companionUid: props.companion?.uid,
     inviteCode: props.companion?.inviteCode,
-  })
+  }
+}
+
+function submitPlace() {
+  // 玩具是可选行囊位：没库存时允许不带玩具出发（与自动化的选法一致）
+  if (!foodId.value || !dogId.value || running.value || settlePending.value)
+    return
+  // 守护与旅行互斥：有狗在看家时必须先收回，否则服务端会直接拒绝
+  if (guardDog.value) {
+    recallAsk.value = true
+    return
+  }
+  emit('place', placePayload())
+}
+
+function confirmRecall() {
+  recallAsk.value = false
+  emit('recall-place', placePayload())
+}
+
+function cancelRecall() {
+  recallAsk.value = false
 }
 
 function submitInvite() {
@@ -386,7 +556,12 @@ function submitInvite() {
 
 <template>
   <div class="trip">
-    <section class="hero" :class="{ 'hero--running': running }">
+    <section
+      v-if="section !== 'coop'"
+      class="hero"
+      :class="{ 'hero--running': running }"
+      :style="{ '--hero-art': heroArt }"
+    >
       <div class="hero__top">
         <div class="hero__who">
           <span class="hero__avatar">
@@ -400,7 +575,16 @@ function submitInvite() {
             <p>{{ heroSubtitle }}</p>
           </div>
         </div>
-        <span v-if="running" class="hero__clock">{{ clock }}</span>
+        <button
+          v-if="settlePending"
+          type="button"
+          class="hero__settle"
+          :disabled="busy.claimSettle"
+          @click="emit('claim-settle')"
+        >
+          {{ busy.claimSettle ? '领取中…' : '领取游历结算' }}
+        </button>
+        <span v-else-if="heroClock" class="hero__clock">{{ heroClock }}</span>
         <button v-else type="button" class="hero__ghost" :disabled="busy.initial" @click="emit('initial')">
           {{ busy.initial ? '领取中…' : '领初始道具' }}
         </button>
@@ -450,9 +634,7 @@ function submitInvite() {
           <dt>宠物</dt>
           <dd class="hero__dog">
             {{ factsDogName }}
-            <em class="hero__tag" :class="running ? 'hero__tag--go' : 'hero__tag--home'">
-              {{ running ? '旅行中' : '在家' }}
-            </em>
+            <em class="hero__tag" :class="`hero__tag--${heroTone}`">{{ heroTag }}</em>
           </dd>
         </div>
         <div>
@@ -470,8 +652,31 @@ function submitInvite() {
       </dl>
     </section>
 
+    <!-- 游历结算：归家后 status=1，游戏里弹「游历结算」点领取才入账（ClaimSettle） -->
+    <section v-if="section !== 'coop' && settlePending" class="settle">
+      <span class="settle__badge" aria-hidden="true">结</span>
+      <div class="settle__body">
+        <div class="settle__head">
+          <b>游历结算待领取</b>
+          <span>{{ runningDogName }} 已归家，领取后即可再次出发</span>
+        </div>
+        <div class="settle__items">
+          <em v-for="label in ['基础奖励', '随机奖励', '事件奖励', '剩余道具']" :key="label">{{ label }}</em>
+          <span>游历经验</span>
+        </div>
+      </div>
+      <button
+        type="button"
+        class="settle__btn"
+        :disabled="busy.claimSettle"
+        @click="emit('claim-settle')"
+      >
+        {{ busy.claimSettle ? '领取中…' : '领取' }}
+      </button>
+    </section>
+
     <!-- 宠物寄回来的信：有就置顶提醒，点领取拿奖励（抓包 20 金豆豆） -->
-    <section v-if="letters.length" class="mailbox">
+    <section v-if="section !== 'coop' && letters.length" class="mailbox">
       <span class="mailbox__badge" aria-hidden="true">信</span>
       <div class="mailbox__text">
         <b>{{ firstLetter?.dogName }} 寄来一封信</b>
@@ -488,7 +693,7 @@ function submitInvite() {
     </section>
 
     <!-- 来信记录：信件领完服务端就删了，这里留一份本地账，能看到领过什么 -->
-    <section v-if="letterRecords.length" class="letterlog">
+    <section v-if="section !== 'coop' && letterRecords.length" class="letterlog">
       <button type="button" class="letterlog__head" :aria-expanded="logOpen" @click="logOpen = !logOpen">
         <span class="letterlog__icon" aria-hidden="true">✉</span>
         <span class="letterlog__title">来信记录</span>
@@ -506,7 +711,7 @@ function submitInvite() {
       </ul>
     </section>
 
-    <section class="picker">
+    <section v-if="section !== 'coop'" class="picker">
       <header class="picker__head">
         <h3>准备出发</h3>
         <span>食物决定去向，玩具影响事件</span>
@@ -525,15 +730,18 @@ function submitInvite() {
           <span class="field__title">食物<em>必选</em></span>
           <span class="field__hint">可带多份，时长按份数叠加</span>
         </div>
-        <div class="picks">
-          <button
+        <div class="picks picks--food">
+          <div
             v-for="food in foods"
             :key="food.id"
-            type="button"
-            class="pick"
-            :class="{ 'pick--on': foodId === food.id, 'pick--off': !foodUsable(food) }"
-            :disabled="!foodUsable(food)"
+            class="pick pick--food"
+            :class="{ 'pick--on': foodId === food.id, 'pick--off': !food.unlocked }"
+            role="button"
+            :aria-label="`选中 ${food.name}`"
+            :tabindex="foodUsable(food) ? 0 : -1"
             @click="selectFood(food)"
+            @keydown.enter.prevent="selectFood(food)"
+            @keydown.space.prevent="selectFood(food)"
           >
             <span class="pick__art">
               <img v-if="food.image" :src="travelAsset(food.image)" alt="" loading="lazy">
@@ -546,13 +754,23 @@ function submitInvite() {
             </span>
             <span class="pick__body">
               <b>{{ food.name }}</b>
-              <small>{{ durationShort(food.travelMinutes) }}/份 · {{ food.owned > 0 ? `库存 ${food.owned}` : '库存 0' }}</small>
+              <small>{{ durationShort(food.travelMinutes) }}/份</small>
+              <small class="pick__stock">库存 {{ food.owned }}</small>
               <small v-if="!food.unlocked" class="pick__lock">Lv.{{ food.unlockLevel }} 解锁</small>
               <small v-else-if="food.price > 0" class="pick__price">
-                {{ food.currency }} {{ food.price.toLocaleString() }}
+                <span class="cur" :class="food.shop?.currencyId === '1004' ? 'cur--diamond' : 'cur--gold'">{{ food.currency || '金币' }}</span>
+                {{ priceText(food.price) }}/份
               </small>
             </span>
-          </button>
+            <button
+              v-if="canBuyFood(food)"
+              type="button"
+              class="pick__buy"
+              :aria-label="`购买 ${food.name}`"
+              :title="`购买 ${food.name}（${food.currency || '金币'} ${priceText(food.price)}/份）`"
+              @click.stop="openBuy(food)"
+            >购买</button>
+          </div>
         </div>
       </div>
 
@@ -587,7 +805,8 @@ function submitInvite() {
             :key="toy.id"
             type="button"
             class="pick pick--sm"
-            :class="{ 'pick--on': toyId === toy.id }"
+            :class="{ 'pick--on': toyId === toy.id, 'pick--off': Number(toy.count) <= 0 }"
+            :disabled="Number(toy.count) <= 0"
             @click="toyId = toy.id"
           >
             <span class="pick__art">
@@ -597,6 +816,7 @@ function submitInvite() {
             <span class="pick__body">
               <b>{{ toy.name }}</b>
               <small>{{ toy.desc || toy.type }}</small>
+              <small class="pick__stock">库存 {{ toy.count }}</small>
             </span>
           </button>
         </div>
@@ -659,7 +879,13 @@ function submitInvite() {
                 >
                   旅行中
                 </em>
-                <em v-else-if="dog.pendingClaim" class="badge badge--busy" title="已归家，等待领取结算">待结算</em>
+                <em
+                  v-else-if="isResting(dog)"
+                  class="badge badge--busy badge--clock"
+                  :title="`旅行回来要休息，${restClock(restLeft(dog))} 后才能再出游`"
+                >
+                  休息中 {{ restClock(restLeft(dog)) }}
+                </em>
                 <em v-else-if="dog.fatigued" class="badge badge--busy" title="刚结束行程，休息后才能再出门">疲劳中</em>
                 <em v-else class="badge badge--ok">可出游</em>
               </span>
@@ -687,24 +913,18 @@ function submitInvite() {
       </div>
 
       <div class="picker__foot">
-        <p v-if="actionError" class="feedback feedback--error">
-          {{ actionError }}
-        </p>
-        <p v-else-if="notice" class="feedback">
-          {{ notice }}
-        </p>
         <button
           type="button"
           class="picker__go"
-          :disabled="running || busy.place || !foodId || !toyId || !dogId"
+          :disabled="running || settlePending || busy.place || !foodId || !dogId"
           @click="submitPlace"
         >
-          {{ running ? `${runningDogName}旅途中，等待归家` : busy.place ? '出发中…' : '出发旅行' }}
+          {{ running ? `${runningDogName}旅途中，等待归家` : settlePending ? '先领取游历结算' : busy.place ? '出发中…' : '出发旅行' }}
         </button>
       </div>
     </section>
 
-    <section class="company">
+    <section v-if="section === 'coop'" class="company">
       <header class="picker__head">
         <h3>同游</h3>
         <span>{{ alreadyCompanion ? '已有同行，不能再邀请好友' : '邀请好友一起旅行，同游可加速行程' }}</span>
@@ -882,6 +1102,78 @@ function submitInvite() {
         </div>
       </div>
     </section>
+
+    <!-- 行囊里已解锁但库存为 0 的食物：点卡片弹出购买框（BuyGoods） -->
+    <Teleport to="body">
+      <div v-if="buyFoodTarget" class="ask" @click.self="closeBuy">
+        <div class="buy" role="dialog" aria-modal="true" aria-label="购买行囊食物">
+          <button type="button" class="buy__close" aria-label="关闭" @click="closeBuy">×</button>
+          <h3 class="buy__title">购买</h3>
+          <div class="buy__item">
+            <span class="buy__art">
+              <img v-if="buyFoodTarget.image" :src="travelAsset(buyFoodTarget.image)" alt="">
+              <span v-else>{{ buyFoodTarget.name.slice(0, 1) }}</span>
+            </span>
+            <div class="buy__meta">
+              <b>{{ buyFoodTarget.name }}</b>
+              <p>{{ buyFoodTarget.desc || '放入行囊后即可带去旅行' }}</p>
+            </div>
+          </div>
+          <div class="buy__stepper">
+            <button type="button" :disabled="buyCount <= 1" @click="buyCount = Math.max(1, buyCount - 1)">−</button>
+            <span class="buy__track">
+              <input
+                v-model.number="buyCount"
+                type="range"
+                min="1"
+                :max="buyMax"
+                step="1"
+                :aria-label="`购买数量，最多 ${buyMax} 份`"
+              >
+            </span>
+            <button type="button" :disabled="buyCount >= buyMax" @click="buyCount = Math.min(buyMax, buyCount + 1)">＋</button>
+            <button type="button" class="buy__max" @click="buyCount = buyMax">最多</button>
+          </div>
+          <div class="buy__sum">
+            <span>购买数量：<b>{{ buyCount }}</b> 份</span>
+            <span class="buy__price">
+              <span class="cur" :class="buyCurrency === '钻石' ? 'cur--diamond' : 'cur--gold'">{{ buyCurrency }}</span>
+              {{ buyTotal.toLocaleString('zh-CN') }}
+            </span>
+          </div>
+          <p class="buy__balance" :class="{ 'buy__balance--low': !buyEnough }">
+            当前余额 {{ buyBalance.toLocaleString('zh-CN') }} {{ buyCurrency }}
+            <template v-if="!buyEnough"> · 还差 {{ (buyTotal - buyBalance).toLocaleString('zh-CN') }}</template>
+          </p>
+          <button
+            type="button"
+            class="buy__ok"
+            :disabled="!buyEnough || busy.buyFood"
+            @click="confirmBuy"
+          >
+            {{ busy.buyFood ? '购买中…' : (!buyEnough ? `${buyCurrency}不足` : '购买并放入') }}
+          </button>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- 出发前有狗在看家：先确认收回（守护与旅行互斥） -->
+    <Teleport to="body">
+      <div v-if="recallAsk" class="ask" @click.self="cancelRecall">
+        <div class="ask__card" role="dialog" aria-modal="true" aria-label="收回看家的狗狗">
+          <h3>提示</h3>
+          <p>是否收回当前看家的狗狗？</p>
+          <div class="ask__foot">
+            <button type="button" class="ask__cancel" @click="cancelRecall">
+              取消
+            </button>
+            <button type="button" class="ask__ok" @click="confirmRecall">
+              确认
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -894,13 +1186,29 @@ function submitInvite() {
   gap: 12px;
 }
 .hero {
+  /* 纸色遮罩：把底图压成水印，保证浅/深色主题下文字都读得清 */
+  --hero-veil-top: rgb(255 253 246 / 82%);
+  --hero-veil-mid: rgb(255 253 246 / 86%);
+  --hero-veil-bottom: rgb(255 253 246 / 93%);
+  --hero-track: #eee4d2;
   padding: 16px;
   border: 1px solid var(--ui-border);
   border-radius: var(--ui-radius-card);
-  background:
-    radial-gradient(circle at 88% 6%, color-mix(in srgb, var(--chuanshu-accent) 12%, transparent), transparent 54%),
-    var(--ui-surface-solid);
+  background-color: var(--ui-surface-solid);
+  /* 顶部留出一点画的暖意，中下部文字密集处遮得更实 */
+  background-image:
+    linear-gradient(180deg, var(--hero-veil-top) 0%, var(--hero-veil-mid) 58%, var(--hero-veil-bottom) 100%),
+    var(--hero-art);
+  background-position: center, center 58%;
+  background-size: auto, cover;
+  background-repeat: no-repeat, no-repeat;
   box-shadow: var(--ui-shadow-sm);
+}
+.dark .hero {
+  --hero-veil-top: rgb(26 31 37 / 84%);
+  --hero-veil-mid: rgb(26 31 37 / 88%);
+  --hero-veil-bottom: rgb(26 31 37 / 94%);
+  --hero-track: #333c44;
 }
 .hero__top {
   display: flex;
@@ -961,6 +1269,23 @@ function submitInvite() {
   color: var(--ui-ink);
   border-color: var(--ui-border-strong);
 }
+.hero__settle {
+  flex: none;
+  padding: 6px 14px;
+  border: 1px solid color-mix(in srgb, var(--ui-primary) 45%, transparent);
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #fff;
+  background: var(--ui-primary);
+  cursor: pointer;
+}
+.hero__settle:disabled {
+  color: var(--ui-subtle);
+  border-color: var(--ui-border);
+  background: var(--ui-surface-soft);
+  cursor: not-allowed;
+}
 .levelbar {
   display: flex;
   align-items: center;
@@ -981,7 +1306,7 @@ function submitInvite() {
   min-width: 60px;
   height: 5px;
   border-radius: 999px;
-  background: var(--ui-surface-soft);
+  background: var(--hero-track, var(--ui-surface-soft));
   overflow: hidden;
 }
 .levelbar__meter i {
@@ -1085,7 +1410,8 @@ function submitInvite() {
   height: 5px;
   margin: 13px 0 0;
   border-radius: 999px;
-  background: var(--ui-surface-soft);
+  /* 轨道用实色，避免底图透上来后看不出进度 */
+  background: var(--hero-track, var(--ui-surface-soft));
   overflow: hidden;
 }
 .hero__progress i {
@@ -1130,6 +1456,10 @@ function submitInvite() {
   color: var(--chuanshu-accent);
   background: var(--chuanshu-accent-soft);
 }
+.hero__tag--rest {
+  color: #a8631a;
+  background: color-mix(in srgb, #d4882c 16%, transparent);
+}
 .hero__tag--home {
   color: var(--ui-subtle);
   background: var(--ui-surface-soft);
@@ -1137,6 +1467,86 @@ function submitInvite() {
 .hero__code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   color: var(--chuanshu-accent);
+}
+/* 游历结算：主色描边的待领横幅，和下方「来信」卡区分，不套米黄渐变 */
+.settle {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  margin-bottom: 12px;
+  padding: 11px 13px;
+  border: 1px solid color-mix(in srgb, var(--ui-primary) 38%, var(--ui-border));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--ui-primary) 7%, var(--ui-surface-solid));
+}
+.settle__badge {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border-radius: 10px;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ui-primary);
+  background: color-mix(in srgb, var(--ui-primary) 14%, var(--ui-surface-solid));
+  border: 1px solid color-mix(in srgb, var(--ui-primary) 30%, transparent);
+}
+.settle__body {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 5px;
+}
+.settle__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+.settle__head b {
+  font-size: 12.5px;
+  color: var(--ui-ink);
+}
+.settle__head span {
+  font-size: 10.5px;
+  color: var(--ui-muted);
+}
+.settle__items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.settle__items em,
+.settle__items span {
+  padding: 1px 7px;
+  border: 1px solid var(--ui-border);
+  border-radius: 999px;
+  font-size: 10px;
+  font-style: normal;
+  color: var(--ui-muted);
+  background: var(--ui-surface-solid);
+}
+.settle__items span {
+  color: var(--ui-primary);
+  border-color: color-mix(in srgb, var(--ui-primary) 30%, transparent);
+}
+.settle__btn {
+  flex: none;
+  padding: 6px 16px;
+  border: none;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #fff;
+  background: var(--ui-primary);
+  cursor: pointer;
+}
+.settle__btn:disabled {
+  color: var(--ui-subtle);
+  background: var(--ui-surface-soft);
+  cursor: not-allowed;
 }
 .mailbox {
   display: flex;
@@ -1388,6 +1798,10 @@ function submitInvite() {
   grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
   gap: 8px;
 }
+/* 食物卡多一列购买按钮，给足宽度避免库存/价格被挤成省略号 */
+.picks--food {
+  grid-template-columns: repeat(auto-fill, minmax(188px, 1fr));
+}
 .picks--toy {
   grid-template-columns: repeat(auto-fill, minmax(146px, 1fr));
 }
@@ -1407,7 +1821,7 @@ function submitInvite() {
   cursor: pointer;
   transition: border-color 0.15s ease, background 0.15s ease, transform 0.15s ease;
 }
-.pick:hover:not(:disabled) {
+.pick:hover:not(:disabled):not(.pick--off) {
   border-color: var(--ui-border-strong);
   transform: translateY(-1px);
 }
@@ -1419,6 +1833,15 @@ function submitInvite() {
 .pick--off {
   cursor: not-allowed;
   background: var(--ui-surface-soft);
+}
+/* 没库存 / 未解锁：整卡灰掉，和游戏里一致的置灰态 */
+.pick--off .pick__art,
+.pick--off .pick__body {
+  filter: grayscale(1);
+  opacity: 0.55;
+}
+.pick__stock {
+  color: var(--ui-muted);
 }
 /* 未获得：唯一使用灰图/灰字的态 */
 .pick--lock {
@@ -1535,6 +1958,10 @@ function submitInvite() {
 .badge--ok {
   color: #2f7a5a;
   background: color-mix(in srgb, #2f7a5a 14%, transparent);
+}
+/* 休息倒计时：数字等宽，秒数跳动时宽度不抖 */
+.badge--clock {
+  font-variant-numeric: tabular-nums;
 }
 .badge--guard {
   color: #b4762b;
@@ -1711,14 +2138,6 @@ function submitInvite() {
   justify-content: space-between;
   gap: 12px;
   margin-top: 4px;
-}
-.feedback {
-  margin: 0;
-  font-size: 11.5px;
-  color: var(--ui-primary);
-}
-.feedback--error {
-  color: var(--ui-danger);
 }
 .picker__go {
   margin-left: auto;
@@ -2034,5 +2453,266 @@ function submitInvite() {
 .company__more:hover {
   color: var(--ui-ink);
   border-color: var(--ui-border-strong);
+}
+
+/* 收回确认弹窗：Teleport 到 body，用固定色 */
+.ask {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  background: rgb(28 20 12 / 52%);
+  backdrop-filter: blur(2px);
+}
+.ask__card {
+  width: min(340px, 100%);
+  padding: 18px 20px 16px;
+  border: 1px solid #e6d0ab;
+  border-radius: 16px;
+  background: linear-gradient(180deg, #fffdf6, #fbf1dd);
+  box-shadow: 0 20px 52px rgb(40 26 10 / 32%);
+  text-align: center;
+}
+.ask__card h3 {
+  margin: 0 0 10px;
+  padding-bottom: 9px;
+  border-bottom: 1px dashed #e3cfae;
+  font-size: 14px;
+  font-weight: 700;
+  color: #7a5230;
+}
+.ask__card p {
+  margin: 0 0 16px;
+  font-size: 13px;
+  color: #5b4a33;
+}
+.ask__foot {
+  display: flex;
+  gap: 10px;
+}
+.ask__foot button {
+  flex: 1;
+  padding: 8px 0;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ask__cancel {
+  border: 1px solid #dcc6a2;
+  color: #7a5230;
+  background: #fffaf0;
+}
+.ask__ok {
+  border: 1px solid #6fae4f;
+  color: #fff;
+  background: linear-gradient(180deg, #8ecb62, #66a844);
+}
+
+/* 食物卡片：左侧选中区 + 右侧常驻「购买」按钮 */
+.pick__buy {
+  flex: none;
+  align-self: center;
+  margin-left: auto;
+  padding: 5px 10px;
+  border: 1px solid color-mix(in srgb, var(--chuanshu-accent) 52%, var(--ui-border));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--chuanshu-accent) 10%, var(--ui-surface-solid));
+  color: var(--chuanshu-accent);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.pick__buy:hover {
+  background: var(--chuanshu-accent);
+  border-color: var(--chuanshu-accent);
+  color: #fff;
+}
+.cur {
+  display: inline-grid;
+  place-items: center;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  color: #fff;
+  white-space: nowrap;
+}
+.cur--gold {
+  background: linear-gradient(180deg, #f3bb43, #dd8b1f);
+}
+.cur--diamond {
+  background: linear-gradient(180deg, #6bc2f2, #3582c4);
+}
+
+/* 行囊食物购买弹层：与游戏内「购买」面板同构 */
+.buy {
+  position: relative;
+  width: min(360px, 100%);
+  padding: 22px 20px 18px;
+  border: 1px solid #e6d0ab;
+  border-radius: 18px;
+  background: linear-gradient(180deg, #fffdf6, #f9eed9);
+  box-shadow: 0 20px 52px rgb(40 26 10 / 32%);
+}
+.buy__close {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 50%;
+  font-size: 18px;
+  line-height: 1;
+  color: #8b6544;
+  background: #f2dfbe;
+  cursor: pointer;
+}
+.buy__title {
+  margin: 0 0 14px;
+  padding-bottom: 9px;
+  border-bottom: 1px dashed #e3cfae;
+  font-size: 15px;
+  font-weight: 700;
+  text-align: center;
+  color: #7a5230;
+}
+.buy__item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px;
+  border: 1px solid #eddbb9;
+  border-radius: 12px;
+  background: rgb(255 255 255 / 62%);
+}
+.buy__art {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 52px;
+  height: 52px;
+  border-radius: 12px;
+  font-size: 18px;
+  font-weight: 700;
+  color: #9a7752;
+  background: #f7e9cf;
+  overflow: hidden;
+}
+.buy__art img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.buy__meta {
+  min-width: 0;
+}
+.buy__meta b {
+  font-size: 14px;
+  color: #5b4128;
+}
+.buy__meta p {
+  margin: 4px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #967a5b;
+}
+.buy__stepper {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 16px 0 10px;
+}
+.buy__stepper button {
+  flex: none;
+  width: 30px;
+  height: 28px;
+  border: 1px solid #dcc6a2;
+  border-radius: 8px;
+  font-size: 15px;
+  color: #7a5230;
+  background: #fffaf0;
+  cursor: pointer;
+}
+.buy__stepper button:disabled {
+  color: #bca98d;
+  background: #f5ecdc;
+  cursor: not-allowed;
+}
+.buy__stepper .buy__max {
+  width: auto;
+  padding: 0 8px;
+  font-size: 11px;
+}
+.buy__track {
+  flex: 1;
+  display: flex;
+  align-items: center;
+}
+.buy__track input {
+  width: 100%;
+  accent-color: #8ecb62;
+}
+.buy__sum {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 9px;
+  border-top: 1px dashed #e3cfae;
+  font-size: 12px;
+  color: #7a5230;
+}
+.buy__sum b {
+  font-size: 14px;
+}
+.buy__price {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 700;
+  color: #8a5a24;
+}
+.buy__balance {
+  margin: 8px 0 12px;
+  font-size: 11px;
+  text-align: right;
+  color: #9b8467;
+}
+.buy__balance--low {
+  color: #c2543c;
+}
+.buy__ok {
+  width: 100%;
+  padding: 10px 0;
+  border: 1px solid #6fae4f;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #fff;
+  background: linear-gradient(180deg, #8ecb62, #66a844);
+  box-shadow: 0 4px 0 #568c36;
+  cursor: pointer;
+}
+.buy__ok:disabled {
+  border-color: #d2c2a8;
+  color: #fff;
+  background: #b9ab95;
+  box-shadow: none;
+  cursor: not-allowed;
+}
+@media (max-width: 400px) {
+  .buy {
+    padding: 20px 14px 16px;
+  }
 }
 </style>

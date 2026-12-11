@@ -2,6 +2,7 @@ import type { ActivityRecord } from './activity-center'
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import api from '@/api'
+import { useToastStore } from './toast'
 
 /** 川蜀纪行（宠物旅行）前端状态：独立 store，不复用活动中心快照，避免污染既有活动。 */
 
@@ -13,14 +14,54 @@ export interface TravelItemDto {
   rarity: number
 }
 
+/**
+ * 游历日记（TravelService.GetDiaries）：每次旅行结束生成一条。
+ * 内容里的 <b> / <color=#rrggbb> 已在服务端拆成 segments，前端不碰 v-html。
+ */
+export interface TravelDiaryDto {
+  /** 1 = 已查看（界面盖「已查看」印章） */
+  state: number
+  createdAt: number
+  segments: Array<{ text: string, color: string, bold: boolean }>
+  /** 去标签纯文本：列表标题用（「我和【非仙】的比熊犬…」） */
+  text: string
+  city: string
+  cityId: string
+  dogName: string
+  dogId: string
+  /** 本次旅行的全部奖励 */
+  rewards: TravelItemDto[]
+  /** 「2026年12月11日」 */
+  dateText: string
+  /** 「晴」 */
+  weather: string
+  /** 同游好友昵称，单人旅行为空 */
+  companionName: string
+  /** 有同游好友：界面打「同游」标签 */
+  together: boolean
+}
+
 export interface TravelCardDto {
   id: string
   name: string
+  /** 游戏内文案（Card.desc） */
+  desc: string
   rarity: number
   rarityColor: string
+  /** 界面显示的星数（Card.star_level） */
+  star: number
+  /** 解锁消耗的卡牌碎片数（10 / 20 / 60） */
+  cost: number
+  canExchange: boolean
   city: string
   owned: boolean
   image: string
+}
+
+/** 好友持有某张明信片的数量（CardBookService.GetFriendCardCounts） */
+export interface TravelCardHolderDto {
+  uid: string
+  count: number
 }
 
 export interface TravelTripDto {
@@ -79,10 +120,16 @@ export interface TravelCollectionDto {
 }
 
 export interface TravelShopDto {
+  /** Goods.id，TravelService.BuyGoods 请求的 goods_id */
+  goodsId: string
   price: number
   currencyId: string
   currency: string
   cond: string
+  /** 每份商品实际给的食物数量 */
+  itemCount: number
+  /** 单次购买上限（Goods.one_buy_count，实测 99） */
+  oneBuyCount: number
 }
 
 export interface TravelFoodDto extends TravelItemDto {
@@ -94,6 +141,8 @@ export interface TravelFoodDto extends TravelItemDto {
   travelMinutes: number
   tag: string
   effects: string
+  /** 配置里的食物说明（如「有概率去到成都或者都江堰」） */
+  desc: string
   unlocked: boolean
   owned: number
   /** 解锁所需旅行等级（服务端档位 + 条件文案） */
@@ -125,11 +174,17 @@ export interface TravelDogDto {
   image: string
   /** 已拥有（未拥有的不能选） */
   unlocked: boolean
-  /** trip.field 2 的原始状态：0 空闲 / 2 旅行中 / 3 已归家待领取 / 4 疲劳中 */
+  /** trip.field 2 的原始状态：0 空闲 / 2 旅行中 / 3 休息中 / 4 疲劳中 */
   state: number
   /** 正在旅行 */
   busy: boolean
-  /** 已归家待领取结算（结案后回到 0） */
+  /** 休息中（旅行回来要歇，期间不能出游，界面显示倒计时） */
+  resting: boolean
+  /** 休息结束时间戳（trip.owned_dogs.field 2），0 表示不在休息 */
+  restEndTime: number
+  /** 距离休息结束还剩多少秒（服务端按当前时间算好） */
+  restRemainingSec: number
+  /** 兼容旧字段，恒为 false */
   pendingClaim: boolean
   /** 疲劳中（按好友侧枚举同义处理） */
   fatigued: boolean
@@ -194,8 +249,23 @@ export interface TravelActivityDto {
   /** 文创藏品（旅行纪念第二 tab） */
   collections: TravelCollectionDto[]
   /** 卡牌碎片·川蜀（明信片册顶部持有数） */
-  cardChip: { id: string, name: string, desc: string, image: string, count: number }
+  cardChip: {
+    id: string
+    name: string
+    desc: string
+    image: string
+    count: number
+    /** 解锁一张明信片需要的碎片区间（10~60） */
+    minCost: number
+    maxCost: number
+  }
+  /** 每日赠送 / 索要剩余次数（GetDailyQuota）；卡册服务不可用时为 null */
+  cardQuota: { giveLeft: number, askLeft: number } | null
+  /** 钱包余额：1001 金币 / 1004 钻石 / 1005 金豆豆 */
+  wallet: { gold: number, diamond: number, goldBean: number }
   trip: TravelTripDto
+  /** 归家后「游历结算」待领：结算单有城市记录且无已领标记（TravelData.field 6） */
+  settlePending: boolean
   /** 宠物游历等级 / 当前等级内经验 / 升到下一级所需经验 */
   level: number
   exp: number
@@ -214,7 +284,10 @@ export interface TravelActivityDto {
     cards: TravelCardDto[]
     rewards: TravelCollectionRewardDto[]
   }
-  diaries: Array<{ id: string, content: string, rewards: string }>
+  /** 游历日记（每次旅行结束一条，按时间倒序） */
+  diaries: TravelDiaryDto[]
+  /** 宠物寄信的信纸模板（与日记无关，只是文案表） */
+  letterTemplates: Array<{ id: string, content: string, rewards: string }>
   invites: {
     sent: TravelInviteDto[]
     received: TravelInviteDto[]
@@ -258,12 +331,14 @@ function payload<T>(response: any): T {
 function failMessage(error: unknown): string {
   const value = (error as ActivityRecord)?.response as ActivityRecord | undefined
   const data = (value?.data ?? {}) as ActivityRecord
-  const message = String(data.error || (error as Error)?.message || '请求失败')
-  // 兜底文案没有信息量，能拿到服务端原始原因就用原始原因
+  const message = String(data.error || (error as Error)?.message || '请求失败').trim()
+  // 服务端原始业务原因最清楚：兜底文案没信息量时直接用它，否则拼在后面
   const detail = String(data.errorDetail || '').trim()
-  if (detail && /^活动操作失败/.test(message))
+  if (!detail || detail === message)
+    return message
+  if (/^(活动操作失败|请求失败)/.test(message))
     return detail
-  return message
+  return `${message}：${detail}`
 }
 
 export const useTravelStore = defineStore('travel', () => {
@@ -272,12 +347,14 @@ export const useTravelStore = defineStore('travel', () => {
   const loading = ref(false)
   const passLoading = ref(false)
   const error = ref('')
-  const actionError = ref('')
-  const notice = ref('')
+  /** 操作成功/失败都走全局 toast，自动消失，不在页面里常驻 */
+  const toast = useToastStore()
   const pending = ref<Record<string, boolean>>({})
   const loadedAccountId = ref('')
   /** 已领信件记录：服务端领完就从 TravelData.field 9 删掉，只能自己在本地留档 */
   const letterLog = ref<TravelLetterLogDto[]>([])
+  /** 好友持卡：按 cardId 缓存在前端，索要面板打开时查一次 */
+  const cardHolders = ref<Record<string, TravelCardHolderDto[]>>({})
   let sequence = 0
 
   const LETTER_LOG_LIMIT = 30
@@ -303,7 +380,10 @@ export const useTravelStore = defineStore('travel', () => {
     }
   }
 
-  const tripRunning = computed(() => activity.value?.trip.status === 1)
+  /** 旅行中以狗的实际状态为准；status 是行程序号（1/2），不能当状态枚举用 */
+  const tripRunning = computed(() => !!activity.value?.dogs.some(dog => dog.busy))
+  /** 归家后弹出的「游历结算」待领：对应 ClaimSettle */
+  const settlePending = computed(() => activity.value?.settlePending === true)
   const claimableCount = computed(() => pass.value?.claimable.length || 0)
 
   function mark(key: string, value: boolean) {
@@ -367,15 +447,14 @@ export const useTravelStore = defineStore('travel', () => {
     if (pending.value[key])
       return null
     mark(key, true)
-    actionError.value = ''
-    notice.value = ''
     try {
       const result = await request()
       await reload()
       return result
     }
     catch (mutationError) {
-      actionError.value = failMessage(mutationError)
+      // 失败原因直接走 toast，描述清楚即可，不在页面里留常驻红条
+      toast.error(failMessage(mutationError))
       return null
     }
     finally {
@@ -402,7 +481,7 @@ export const useTravelStore = defineStore('travel', () => {
         skipErrorToast: true,
       } as any)
       const extra = input.foodCount && input.foodCount > 1 ? `（${input.foodCount} 份食物）` : ''
-      notice.value = input.companionUid ? `已与好友结伴出发${extra}` : `已出发，宠物开始旅行${extra}`
+      toast.success(input.companionUid ? `已与好友结伴出发${extra}` : `已出发，宠物开始旅行${extra}`)
       return payload<any>(response)
     }, () => load(id, true))
   }
@@ -415,7 +494,7 @@ export const useTravelStore = defineStore('travel', () => {
         skipErrorToast: true,
       } as any)
       const result = payload<{ inviteCode: string, expireMinutes: number }>(response)
-      notice.value = result.inviteCode ? `邀请已发出，邀请码 ${result.inviteCode.slice(0, 8)}…` : '邀请已发出'
+      toast.success(result.inviteCode ? `邀请已发出，邀请码 ${result.inviteCode.slice(0, 8)}…` : '邀请已发出')
       return result
     }, () => load(id, true))
   }
@@ -427,7 +506,7 @@ export const useTravelStore = defineStore('travel', () => {
         headers: { 'x-account-id': id },
         skipErrorToast: true,
       } as any)
-      notice.value = accept ? '已接受同游邀请' : '已拒绝同游邀请'
+      toast.success(accept ? '已接受同游邀请' : '已拒绝同游邀请')
       return payload<any>(response)
     }, () => load(id, true))
   }
@@ -440,7 +519,7 @@ export const useTravelStore = defineStore('travel', () => {
         skipErrorToast: true,
       } as any)
       const result = payload<{ claimed: number[], rewards: TravelItemDto[] }>(response)
-      notice.value = result.rewards.length ? `已领取 ${result.rewards.length} 份奖励` : '已领取'
+      toast.success(result.rewards.length ? `已领取 ${result.rewards.length} 份奖励` : '已领取')
       return result
     }, async () => {
       await load(id, true)
@@ -457,7 +536,7 @@ export const useTravelStore = defineStore('travel', () => {
         skipErrorToast: true,
       } as any)
       const result = payload<{ ok: boolean, dogId: string }>(response)
-      notice.value = result.dogId ? '宠物已收回，可以出门旅行了' : '已收回守护宠物'
+      toast.success(result.dogId ? '宠物已收回，可以出门旅行了' : '已收回守护宠物')
       return result
     }, () => load(id, true))
   }
@@ -474,7 +553,25 @@ export const useTravelStore = defineStore('travel', () => {
         skipErrorToast: true,
       } as any)
       const result = payload<{ ok: boolean, dogId: string, name?: string }>(response)
-      notice.value = `${result.name || '宠物'} 已开始看护，可随时收回`
+      toast.success(`${result.name || '宠物'} 已开始看护，可随时收回`)
+      return result
+    }, () => load(id, true))
+  }
+
+  /**
+   * 领取游历结算（TravelService.ClaimSettle，空请求）。
+   * 归家后 status=1 时游戏弹「游历结算」，点领取才把基础 / 随机 / 事件 / 剩余道具奖励入账，
+   * 并给游历经验；回包是全量 TravelData，所以成功后整页刷新即可。
+   */
+  function claimSettle(accountId: string) {
+    const id = String(accountId || '')
+    return mutate('claimSettle', async () => {
+      const response = await api.post('/api/activity-center/travel/settle/claim', {}, {
+        headers: { 'x-account-id': id },
+        skipErrorToast: true,
+      } as any)
+      const result = payload<{ ok: boolean, trip: any }>(response)
+      toast.success('已领取游历结算奖励')
       return result
     }, () => load(id, true))
   }
@@ -512,9 +609,71 @@ export const useTravelStore = defineStore('travel', () => {
         name: letter?.rewards.find(row => row.id === item.id)?.name || '',
       }))
       const gained = rewards.map(item => `${item.name || '道具'} ×${item.count}`).join('、')
-      notice.value = rewards.length ? `已领取信件奖励：${gained}` : '已领取信件'
+      toast.success(rewards.length ? `已领取信件奖励：${gained}` : '已领取信件')
       if (letter)
         rememberLetterClaim(id, letter, rewards)
+      return result
+    }, () => load(id, true))
+  }
+
+  /** 用卡牌碎片解锁明信片（CardBookService.UnlockCardByFragment）。碎片不足时服务端原文会抛出来。 */
+  function unlockCard(accountId: string, cardId: string) {
+    const id = String(accountId || '')
+    return mutate('unlockCard', async () => {
+      const response = await api.post('/api/activity-center/travel/card/unlock', { cardId }, {
+        headers: { 'x-account-id': id },
+        skipErrorToast: true,
+      } as any)
+      const result = payload<{ ok: boolean, cardId: string, name: string, cost: number }>(response)
+      toast.success(result.cost
+        ? `已用 ${result.cost} 个碎片解锁「${result.name}」`
+        : `已解锁「${result.name}」`)
+      return result
+    }, () => load(id, true))
+  }
+
+  /** 好友持卡数量（只读查询，不消耗索要次数） */
+  function loadCardHolders(accountId: string, cardId: string) {
+    const id = String(accountId || '')
+    const key = String(cardId || '')
+    if (!key)
+      return Promise.resolve([])
+    return mutate('cardHolders', async () => {
+      const response = await api.get('/api/activity-center/travel/card/holders', {
+        params: { cardId: key },
+        headers: { 'x-account-id': id },
+        skipErrorToast: true,
+      } as any)
+      const rows = payload<TravelCardHolderDto[]>(response) || []
+      cardHolders.value = { ...cardHolders.value, [key]: rows }
+      return rows
+    }, async () => {})
+  }
+
+  /**
+   * 行囊食物购买（TravelService.BuyGoods）。
+   * 成功后整页刷新：背包库存、钱包余额、旅行进度都由 GetTravelInfo 重新下发。
+   */
+  function buyFood(accountId: string, input: { goodsId: string, count: number }) {
+    const id = String(accountId || '')
+    return mutate('buyFood', async () => {
+      const response = await api.post('/api/activity-center/travel/food/buy', {
+        goodsId: input.goodsId,
+        count: input.count,
+      }, {
+        headers: { 'x-account-id': id },
+        skipErrorToast: true,
+      } as any)
+      const result = payload<{
+        ok: boolean
+        goodsId: string
+        count: number
+        gained: Array<{ id: string, count: number, name: string }>
+      }>(response)
+      const gained = (result.gained || [])
+        .map(item => `${item.name || '道具'} ×${item.count}`)
+        .join('、')
+      toast.success(gained ? `已购买并放入行囊：${gained}` : '已购买并放入行囊')
       return result
     }, () => load(id, true))
   }
@@ -526,14 +685,9 @@ export const useTravelStore = defineStore('travel', () => {
         headers: { 'x-account-id': id },
         skipErrorToast: true,
       } as any)
-      notice.value = '已领取初始道具'
+      toast.success('已领取初始道具')
       return payload<any>(response)
     }, () => load(id, true))
-  }
-
-  function clearFeedback() {
-    actionError.value = ''
-    notice.value = ''
   }
 
   return {
@@ -542,13 +696,14 @@ export const useTravelStore = defineStore('travel', () => {
     loading,
     passLoading,
     error,
-    actionError,
-    notice,
     pending,
     loadedAccountId,
     /** 已领信件记录（本地留档，按账号隔离） */
     letterLog,
+    /** 好友持卡缓存（cardId → 好友列表） */
+    cardHolders,
     tripRunning,
+    settlePending,
     claimableCount,
     load,
     loadPass,
@@ -558,8 +713,11 @@ export const useTravelStore = defineStore('travel', () => {
     claimPass,
     claimInitial,
     claimLetter,
+    claimSettle,
+    buyFood,
+    unlockCard,
+    loadCardHolders,
     withdrawGuardDog,
     deployGuardDog,
-    clearFeedback,
   }
 })
