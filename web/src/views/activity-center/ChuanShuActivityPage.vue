@@ -15,6 +15,9 @@ const travelStore = useTravelStore()
 const { currentAccountId } = storeToRefs(accountStore)
 const { activity, pass, loading, error, actionError, notice, pending, claimableCount } = storeToRefs(travelStore)
 
+/** 接受邀请后待出发的同游伙伴：服务端没有独立的「接受」接口，出发时把 uid + 邀请码一起带上即可。 */
+const companion = ref<{ uid: string, inviteCode: string, nickname: string } | null>(null)
+
 const TABS: Array<{ key: ActivityTabKey, label: string }> = [
   { key: 'trip', label: '宠物旅行' },
   { key: 'pass', label: '川蜀纪行' },
@@ -28,6 +31,10 @@ const now = ref(Math.floor(Date.now() / 1000))
 function accountId() {
   return String(currentAccountId.value || '')
 }
+
+/** 旅行中「自己」的那张头像：账号资料里的头像与昵称 */
+const selfAvatar = computed(() => String(accountStore.currentAccount?.avatar || ''))
+const selfName = computed(() => String(accountStore.currentAccount?.nick || accountStore.currentAccount?.name || '我'))
 
 const remainingText = computed(() => {
   const end = activity.value?.endTime ?? 0
@@ -63,8 +70,29 @@ watch(activeTab, (tab) => {
     travelStore.loadPass(accountId())
 })
 
-function place(input: { foodId: string, toyId: string, dogId: string }) {
-  travelStore.place(accountId(), input)
+function place(input: { foodId: string, foodCount?: number, toyId: string, dogId: string, companionUid?: string, inviteCode?: string }) {
+  travelStore.place(accountId(), input).then(() => { companion.value = null }).catch(() => {})
+}
+/** 领取宠物寄回的信件奖励（ClaimLetter），成功后 store 会刷新。 */
+function claimLetter() {
+  travelStore.claimLetter(accountId())
+}
+/** 收回守护中的宠物犬，收回后同一只狗才能出门旅行。 */
+/** 启用看护：另一只狗在旅行中也能启用空闲的这只（守护与旅行只对同一只狗互斥）。 */
+function deployDog(dogId: string) {
+  if (!dogId)
+    return
+  travelStore.deployGuardDog(accountId(), dogId)
+}
+function withdrawDog() {
+  travelStore.withdrawGuardDog(accountId())
+}
+function joinPartner(partner: { uid: string, inviteCode: string, nickname: string }) {
+  companion.value = partner
+  activeTab.value = 'trip'
+}
+function unjoinPartner() {
+  companion.value = null
 }
 function invite(uid: string) {
   travelStore.sendInvite(accountId(), uid)
@@ -142,11 +170,20 @@ function claimInitial() {
           :pending="pendingMap"
           :action-error="actionError"
           :notice="notice"
+          :companion="companion"
+          :self-avatar="selfAvatar"
+          :self-name="selfName"
+          :letter-log="travelStore.letterLog"
           @place="place"
           @invite="invite"
           @accept="accept"
           @reject="reject"
+          @join="joinPartner"
+          @unjoin="unjoinPartner"
           @initial="claimInitial"
+          @withdraw-dog="withdrawDog"
+          @deploy-dog="deployDog"
+          @claim-letter="claimLetter"
         />
         <ChuanshuPassTab
           v-else-if="activeTab === 'pass'"

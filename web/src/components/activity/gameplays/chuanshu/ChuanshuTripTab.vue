@@ -1,22 +1,37 @@
 <script setup lang="ts">
-import type { TravelActivityDto, TravelFoodDto, TravelInviteDto } from '@/stores/travel'
+import type { TravelActivityDto, TravelDogDto, TravelFoodDto, TravelInviteDto, TravelLetterLogDto } from '@/stores/travel'
 import { computed, onUnmounted, ref, watch } from 'vue'
+import { GRAY_FILTER, travelAsset } from './assets'
 
 const props = defineProps<{
   activity: TravelActivityDto | null
   pending?: Record<string, boolean>
   actionError?: string
   notice?: string
+  /** 接受邀请后待出发的同游伙伴，出发时原样带给服务端 */
+  companion?: { uid: string, inviteCode: string, nickname: string } | null
+  /** 当前账号头像/昵称：旅行中要与同行好友一起展示，区分单人和结伴 */
+  selfAvatar?: string
+  selfName?: string
+  /** 已领取的信件记录（服务端领完即删，本地留档） */
+  letterLog?: TravelLetterLogDto[]
 }>()
 const emit = defineEmits<{
-  place: [{ foodId: string, toyId: string, dogId: string }]
+  place: [{ foodId: string, foodCount: number, toyId: string, dogId: string, companionUid?: string, inviteCode?: string }]
+  'withdraw-dog': []
+  'deploy-dog': [string]
+  'claim-letter': []
   invite: [uid: string]
   accept: [uid: string]
   reject: [uid: string]
   initial: []
+  join: [{ uid: string, inviteCode: string, nickname: string }]
+  unjoin: []
 }>()
 
 const foodId = ref('')
+/** 食物份数：每份按 travelMinutes 叠加（实测 2 份宠物香肠 = 8 小时） */
+const foodCount = ref(1)
 const toyId = ref('')
 const dogId = ref('')
 const inviteUid = ref('')
@@ -31,17 +46,203 @@ const toys = computed(() => props.activity?.toys ?? [])
 const dogs = computed(() => props.activity?.dogs ?? [])
 const trip = computed(() => props.activity?.trip ?? null)
 const running = computed(() => trip.value?.status === 1)
+/** 本次出行的宠物犬（用它的头像替代文字占位） */
+const runningDog = computed(() => dogs.value.find(dog => dog.id === String(trip.value?.dogId || '')) || null)
+/** 出行中的狗名：优先用配置名（牧羊犬），回退到后端 dogName，最后才是占位 */
+const runningDogName = computed(() => runningDog.value?.name || trip.value?.dogName || '宠物')
+/** 顶部标题与副标题：直接说清「哪只狗在旅行/在家」，不再出现 90002 这种编号 */
+/**
+ * 同行好友：服务端只给人数（TravelData 11.4），名单来自 ListSentInvites 的 state=6 行。
+ * 接受邀请的一方常常没有 sent 行，这时只显示「同行中 N 人」。
+ */
+const mates = computed(() => props.activity?.invites?.companions ?? [])
+const companionCount = computed(() => props.activity?.invites?.companionCount ?? 0)
+/** 结伴出发：人数 > 0 就算，名单缺失也不影响判断 */
+const isCoop = computed(() => companionCount.value > 0 || mates.value.length > 0)
+const crewLabel = computed(() => isCoop.value ? '同行中' : '旅行中')
+const missingMates = computed(() => Math.max(0, companionCount.value - mates.value.length))
+
+/** 未出行时「宠物」栏显示当前选中的那只，出行中显示真正在路上的那只 */
+const selectedDogName = computed(() => dogs.value.find(dog => dog.id === dogId.value)?.name || '—')
+const factsDogName = computed(() => running.value ? runningDogName.value : selectedDogName.value)
+
+/** 宠物寄回来的信：state=1 待领取（旅游途中/归来都可能寄） */
+const letters = computed(() => (props.activity?.letters ?? []).filter(letter => letter.state === 1))
+const firstLetter = computed(() => letters.value[0] ?? null)
+const rewardText = computed(() => {
+  const rewards = firstLetter.value?.rewards ?? []
+  return rewards.map(item => `${item.name || '道具'} ×${item.count}`).join('、')
+})
+
+/** 来信记录：本地留档 + 服务端仍保留的已领信件（state > 1）合并去重，按时间倒序 */
+const logOpen = ref(false)
+const letterRecords = computed(() => {
+  const rows: TravelLetterLogDto[] = [...(props.letterLog ?? [])]
+  const seen = new Set(rows.map(row => row.key))
+  for (const letter of props.activity?.letters ?? []) {
+    if (letter.state <= 1)
+      continue
+    const key = `${letter.letterId}-${letter.createdAt}`
+    if (seen.has(key))
+      continue
+    seen.add(key)
+    rows.push({
+      key,
+      letterId: letter.letterId,
+      dogName: letter.dogName,
+      createdAt: letter.createdAt,
+      claimedAt: letter.createdAt,
+      rewards: letter.rewards,
+    })
+  }
+  return rows.sort((a, b) => b.claimedAt - a.claimedAt)
+})
+function rewardsLine(rewards: TravelLetterLogDto['rewards']) {
+  if (!rewards.length)
+    return '奖励已领取'
+  return rewards.map(item => `${item.name || '道具'} ×${item.count}`).join('、')
+}
+function clockText(sec: number) {
+  if (!sec)
+    return '—'
+  const date = new Date(sec * 1000)
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+const heroTitle = computed(() => running.value ? `${runningDogName.value}正在旅途中` : '宠物在家等你')
+const heroSubtitle = computed(() => {
+  if (!running.value)
+    return '选好食物和玩具就能出发'
+  const minutes = trip.value?.travelMinutes ?? 0
+  return `已出门 ${durationText(minutes * 60)}，返回后带回明信片`
+})
 
 watch(() => props.activity, (value) => {
   if (!value)
     return
-  if (!foodId.value)
-    foodId.value = value.foods.find(food => food.owned > 0)?.id || value.foods[0]?.id || ''
+  if (!foodId.value || !foodUsable(value.foods.find(food => food.id === foodId.value)))
+    foodId.value = value.foods.find(food => food.owned > 0 && food.unlocked)?.id
+      || value.foods.find(food => food.owned > 0)?.id
+      || ''
   if (!toyId.value)
     toyId.value = value.toys[0]?.id || ''
-  if (!dogId.value)
-    dogId.value = value.trip.dogId || value.dogs[value.dogs.length - 1]?.id || ''
+  if (!dogId.value || dogBlocked(value.dogs.find(dog => dog.id === dogId.value)).value)
+    dogId.value = value.dogs.find(dog => dog.unlocked && !dog.busy && !dog.guarding)?.id
+      || value.trip.dogId
+      || ''
 }, { immediate: true })
+
+/** 食物能不能选：库存 > 0 且已解锁（买不了的情况下只能提示）。 */
+function foodUsable(food?: TravelFoodDto | null): boolean {
+  return !!food && food.owned > 0 && food.unlocked
+}
+
+/** 宠物犬不能出游的原因；返回空串表示可选。 */
+function dogBlocked(dog?: TravelDogDto | null): { value: boolean, reason: string } {
+  if (!dog)
+    return { value: true, reason: '' }
+  if (!dog.unlocked)
+    return { value: true, reason: '未获得' }
+  if (dog.guarding)
+    return { value: true, reason: '守护中' }
+  if (dog.busy)
+    return { value: true, reason: '旅行中' }
+  if (dog.pendingClaim)
+    return { value: true, reason: '待结算' }
+  if (dog.fatigued)
+    return { value: true, reason: '疲劳中' }
+  return { value: false, reason: '' }
+}
+
+/**
+ * 狗卡状态色调：未获得才是灰的（和游戏里一样），旅行中/守护中用各自颜色区分，
+ * 避免「旅行中」看起来跟「未获得」一样。
+ */
+type DogTone = 'idle' | 'lock' | 'trip' | 'guard' | 'rest'
+function dogTone(dog: TravelDogDto): DogTone {
+  if (!dog.unlocked)
+    return 'lock'
+  if (dog.guarding)
+    return 'guard'
+  if (dog.busy)
+    return 'trip'
+  if (dog.pendingClaim || dog.fatigued)
+    return 'rest'
+  return 'idle'
+}
+
+/**
+ * 能否给这只狗启用看护。
+ *
+ * 抓包「看护和收回.har」：收回后 current_dog_id 清空，此时即使另一只狗在旅行中，
+ * 也可以对空闲的这只调用 DeployDog 启用看护 —— 守护与旅行只对同一只狗互斥。
+ * 已有守护狗时不再显示其它狗的入口，避免误切守护位。
+ */
+function canGuard(dog: TravelDogDto): boolean {
+  if (!dog || !dog.unlocked)
+    return false
+  if (dog.guarding || dog.busy || dog.pendingClaim || dog.fatigued)
+    return false
+  return !guardDog.value
+}
+
+const guardDog = computed(() => {
+  const id = String(props.activity?.guardDogId || '')
+  return id ? dogs.value.find(dog => dog.id === id) || null : null
+})
+
+const level = computed(() => props.activity?.level || 1)
+const exp = computed(() => props.activity?.exp || 0)
+const nextLevelExp = computed(() => props.activity?.nextLevelExp || 0)
+const expPercent = computed(() => {
+  if (!nextLevelExp.value)
+    return 0
+  return Math.min(100, Math.max(0, (exp.value / nextLevelExp.value) * 100))
+})
+
+const selectedFood = computed<TravelFoodDto | null>(() => foods.value.find(food => food.id === foodId.value) || null)
+/** 服务端 place_max 是单次可投入上限，同时不能超过库存。 */
+const maxPortion = computed(() => {
+  const food = selectedFood.value
+  if (!food)
+    return 1
+  return Math.max(1, Math.min(Number(food.placeMax) || 1, Number(food.owned) || 0))
+})
+const totalMinutes = computed(() => (selectedFood.value?.travelMinutes || 0) * foodCount.value)
+
+watch(selectedFood, () => {
+  if (foodCount.value > maxPortion.value)
+    foodCount.value = maxPortion.value
+})
+
+function selectFood(food: TravelFoodDto) {
+  if (!foodUsable(food))
+    return
+  if (foodId.value !== food.id)
+    foodCount.value = 1
+  foodId.value = food.id
+}
+
+function setCount(next: number) {
+  foodCount.value = Math.max(1, Math.min(maxPortion.value, Math.floor(next) || 1))
+}
+
+/** 分钟 → 「4时」/「4时30分」，用于「单份时长」。 */
+function durationShort(minutes: number) {
+  const total = Math.max(0, Math.round(minutes))
+  const hours = Math.floor(total / 60)
+  const mins = total % 60
+  if (hours > 0 && mins > 0)
+    return `${hours}时${mins}分`
+  if (hours > 0)
+    return `${hours}时`
+  return `${mins}分`
+}
+
+function rarityColor(food: TravelFoodDto) {
+  return food.rarityColor ? `#${food.rarityColor}` : ''
+}
 
 /** 后端给的是服务端时间算出的剩余秒数，这里用本地时钟往前推。 */
 const baseRemaining = ref(0)
@@ -73,22 +274,104 @@ const clock = computed(() => {
 })
 
 const received = computed<TravelInviteDto[]>(() => props.activity?.invites.received ?? [])
-const sent = computed<TravelInviteDto[]>(() => props.activity?.invites.sent ?? [])
 const inviteCode = computed(() => props.activity?.invites.inviteCode ?? '')
 const busy = computed(() => props.pending ?? {})
 
+const friendKeyword = ref('')
+const expanded = ref(false)
+const uidOpen = ref(false)
+const failedAvatars = ref(new Set<string>())
+const VISIBLE_LIMIT = 8
+
+/**
+ * 好友状态位：实测 ListSentInvites 的 entry.field 5。
+ * 1 可邀请 / 3 好友旅行中 / 4 疲劳中 / 6 已同行（客户端没有静态枚举表，文案硬编码）。
+ */
+const FRIEND_STATE = { INVITABLE: 1, TRAVELING: 3, FATIGUED: 4, COMPANION: 6 }
+
 function inviteState(state: number) {
-  if (state === 6)
+  if (state === FRIEND_STATE.COMPANION)
     return '已同行'
-  if (state === 1)
-    return '待接受'
-  return '已发出'
+  if (state === FRIEND_STATE.TRAVELING)
+    return '旅行中'
+  if (state === FRIEND_STATE.FATIGUED)
+    return '疲劳中'
+  return '不可邀请'
+}
+
+/** 服务端给的是加载时刻的服务器时间，这里用本地时钟往前推，保证倒计时不掉线。 */
+const loadedAt = ref(Date.now())
+watch(() => props.activity, () => { loadedAt.value = Date.now() }, { immediate: true })
+const tickSinceLoad = computed(() => Math.max(0, Math.floor((nowTick.value - loadedAt.value) / 1000)))
+
+/** 好友已旅行时长：后端算好 elapsedSec，前端只加本地流逝的秒数。 */
+function elapsedOf(row: TravelInviteDto) {
+  if (!row.beginTime || row.state !== FRIEND_STATE.TRAVELING)
+    return 0
+  return Math.max(0, (row.elapsedSec || 0) + tickSinceLoad.value)
+}
+
+function durationText(sec: number) {
+  const total = Math.max(0, Math.floor(sec))
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  if (hours > 0)
+    return `${hours}时${minutes}分`
+  if (minutes > 0)
+    return `${minutes}分`
+  return `${total}秒`
+}
+
+/** 出发后 60 分钟内的邀请窗口剩余秒数。 */
+const inviteLeft = computed(() => {
+  const deadline = props.activity?.invites.inviteDeadline ?? 0
+  if (!deadline)
+    return 0
+  return Math.max(0, deadline - ((props.activity?.serverTime ?? 0) + tickSinceLoad.value))
+})
+
+const inviteOpen = computed(() => (props.activity?.invites.inviteOpen ?? false) && inviteLeft.value > 0)
+const alreadyCompanion = computed(() => props.activity?.invites.alreadyCompanion ?? false)
+
+const friends = computed<TravelInviteDto[]>(() => props.activity?.invites.sent ?? [])
+const filteredRows = computed<TravelInviteDto[]>(() => {
+  const keyword = friendKeyword.value.trim().toLowerCase()
+  if (!keyword)
+    return friends.value
+  return friends.value.filter(row => (
+    (row.nickname || '').toLowerCase().includes(keyword) || String(row.uid).includes(keyword)
+  ))
+})
+const visibleRows = computed<TravelInviteDto[]>(() => (
+  expanded.value ? filteredRows.value : filteredRows.value.slice(0, VISIBLE_LIMIT)
+))
+const hiddenCount = computed(() => Math.max(0, filteredRows.value.length - visibleRows.value.length))
+
+function markAvatarFailed(uid: string) {
+  failedAvatars.value = new Set(failedAvatars.value).add(uid)
+}
+
+function inviteBlocked(): boolean {
+  return !!busy.value.invite || alreadyCompanion.value || !inviteOpen.value
+}
+
+function inviteFriend(uid: string) {
+  if (inviteBlocked() || !/^[1-9]\d{4,19}$/.test(uid))
+    return
+  emit('invite', uid)
 }
 
 function submitPlace() {
   if (!foodId.value || !toyId.value || !dogId.value)
     return
-  emit('place', { foodId: foodId.value, toyId: toyId.value, dogId: dogId.value })
+  emit('place', {
+    foodId: foodId.value,
+    foodCount: foodCount.value,
+    toyId: toyId.value,
+    dogId: dogId.value,
+    companionUid: props.companion?.uid,
+    inviteCode: props.companion?.inviteCode,
+  })
 }
 
 function submitInvite() {
@@ -97,6 +380,7 @@ function submitInvite() {
     return
   emit('invite', uid)
   inviteUid.value = ''
+  uidOpen.value = false
 }
 </script>
 
@@ -105,10 +389,15 @@ function submitInvite() {
     <section class="hero" :class="{ 'hero--running': running }">
       <div class="hero__top">
         <div class="hero__who">
-          <span class="hero__avatar">{{ running ? '旅' : '家' }}</span>
+          <span class="hero__avatar">
+            <img v-if="runningDog?.image" :src="travelAsset(runningDog.image)" alt="">
+            <template v-else>
+              {{ running ? '旅' : '家' }}
+            </template>
+          </span>
           <div>
-            <b>{{ running ? '宠物正在旅途中' : '宠物在家等你' }}</b>
-            <p>{{ running ? `已出门 ${trip?.travelMinutes ?? 0} 分钟，返回后带回明信片` : '选好食物和玩具就能出发' }}</p>
+            <b>{{ heroTitle }}</b>
+            <p>{{ heroSubtitle }}</p>
           </div>
         </div>
         <span v-if="running" class="hero__clock">{{ clock }}</span>
@@ -121,10 +410,50 @@ function submitInvite() {
         <i :style="{ width: `${progress}%` }" />
       </div>
 
+      <!-- 谁在路上：自己 + 同行好友，一眼区分单人旅行还是结伴 -->
+      <div v-if="running" class="crew">
+        <span class="crew__tag" :class="isCoop ? 'crew__tag--coop' : 'crew__tag--solo'">{{ crewLabel }}</span>
+        <span class="crew__faces">
+          <span class="crew__face crew__face--self" :title="selfName || '我'">
+            <img v-if="selfAvatar" :src="selfAvatar" alt="">
+            <template v-else>{{ (selfName || '我').slice(0, 1) }}</template>
+          </span>
+          <span
+            v-for="mate in mates"
+            :key="mate.uid"
+            class="crew__face"
+            :title="mate.nickname"
+          >
+            <img v-if="mate.avatar" :src="mate.avatar" alt="">
+            <template v-else>{{ (mate.nickname || '友').slice(0, 1) }}</template>
+          </span>
+          <span v-if="missingMates > 0" class="crew__more">+{{ missingMates }}</span>
+        </span>
+        <span class="crew__who">{{ isCoop ? `我 + ${companionCount} 位好友` : '只有我' }}</span>
+      </div>
+
+      <div class="levelbar">
+        <span class="levelbar__lv">Lv.{{ level }}</span>
+        <div class="levelbar__meter">
+          <i :style="{ width: `${expPercent}%` }" />
+        </div>
+        <span class="levelbar__exp">
+          {{ exp }}<template v-if="nextLevelExp"> / {{ nextLevelExp }}</template> 经验
+        </span>
+        <span v-if="activity?.levelSkills?.length" class="levelbar__skills">
+          <em v-for="skill in activity.levelSkills" :key="skill.id">{{ skill.name }}</em>
+        </span>
+      </div>
+
       <dl class="hero__facts">
         <div>
           <dt>宠物</dt>
-          <dd>{{ trip?.dogName || '—' }}</dd>
+          <dd class="hero__dog">
+            {{ factsDogName }}
+            <em class="hero__tag" :class="running ? 'hero__tag--go' : 'hero__tag--home'">
+              {{ running ? '旅行中' : '在家' }}
+            </em>
+          </dd>
         </div>
         <div>
           <dt>食物</dt>
@@ -141,60 +470,219 @@ function submitInvite() {
       </dl>
     </section>
 
+    <!-- 宠物寄回来的信：有就置顶提醒，点领取拿奖励（抓包 20 金豆豆） -->
+    <section v-if="letters.length" class="mailbox">
+      <span class="mailbox__badge" aria-hidden="true">信</span>
+      <div class="mailbox__text">
+        <b>{{ firstLetter?.dogName }} 寄来一封信</b>
+        <small>{{ rewardText || '点击领取奖励' }}</small>
+      </div>
+      <button
+        type="button"
+        class="mailbox__btn"
+        :disabled="busy.claimLetter"
+        @click="emit('claim-letter')"
+      >
+        {{ busy.claimLetter ? '领取中…' : '领取' }}
+      </button>
+    </section>
+
+    <!-- 来信记录：信件领完服务端就删了，这里留一份本地账，能看到领过什么 -->
+    <section v-if="letterRecords.length" class="letterlog">
+      <button type="button" class="letterlog__head" :aria-expanded="logOpen" @click="logOpen = !logOpen">
+        <span class="letterlog__icon" aria-hidden="true">✉</span>
+        <span class="letterlog__title">来信记录</span>
+        <span class="letterlog__count">已领 {{ letterRecords.length }} 封</span>
+        <i class="letterlog__arrow" :class="{ 'letterlog__arrow--open': logOpen }" />
+      </button>
+      <ul v-if="logOpen" class="letterlog__list">
+        <li v-for="row in letterRecords" :key="row.key" class="letterlog__row">
+          <div class="letterlog__main">
+            <b>{{ row.dogName || '宠物' }} 的来信</b>
+            <small>{{ clockText(row.claimedAt) }}</small>
+          </div>
+          <span class="letterlog__gifts">{{ rewardsLine(row.rewards) }}</span>
+        </li>
+      </ul>
+    </section>
+
     <section class="picker">
       <header class="picker__head">
         <h3>准备出发</h3>
         <span>食物决定去向，玩具影响事件</span>
       </header>
 
-      <div class="picker__group">
-        <span class="picker__label">食物</span>
-        <div class="chips">
+      <div v-if="companion" class="coop">
+        <span class="coop__dot" />
+        <span class="coop__text">与 <b>{{ companion.nickname }}</b> 结伴出发（须在邀请窗口内）</span>
+        <button type="button" class="coop__off" @click="emit('unjoin')">
+          取消同游
+        </button>
+      </div>
+
+      <div class="field">
+        <div class="field__head">
+          <span class="field__title">食物<em>必选</em></span>
+          <span class="field__hint">可带多份，时长按份数叠加</span>
+        </div>
+        <div class="picks">
           <button
             v-for="food in foods"
             :key="food.id"
             type="button"
-            class="chip"
-            :class="{ 'chip--on': foodId === food.id, 'chip--out': food.owned <= 0 }"
-            @click="foodId = food.id"
+            class="pick"
+            :class="{ 'pick--on': foodId === food.id, 'pick--off': !foodUsable(food) }"
+            :disabled="!foodUsable(food)"
+            @click="selectFood(food)"
           >
-            <b>{{ food.name }}</b>
-            <small>{{ food.owned > 0 ? `库存 ${food.owned}` : '无库存' }}</small>
+            <span class="pick__art">
+              <img v-if="food.image" :src="travelAsset(food.image)" alt="" loading="lazy">
+              <span v-else class="pick__art-text">{{ food.name.slice(0, 1) }}</span>
+              <em
+                v-if="food.rarity >= 3"
+                class="pick__rarity"
+                :style="{ background: rarityColor(food) }"
+              >{{ food.rarity }}★</em>
+            </span>
+            <span class="pick__body">
+              <b>{{ food.name }}</b>
+              <small>{{ durationShort(food.travelMinutes) }}/份 · {{ food.owned > 0 ? `库存 ${food.owned}` : '库存 0' }}</small>
+              <small v-if="!food.unlocked" class="pick__lock">Lv.{{ food.unlockLevel }} 解锁</small>
+              <small v-else-if="food.price > 0" class="pick__price">
+                {{ food.currency }} {{ food.price.toLocaleString() }}
+              </small>
+            </span>
           </button>
         </div>
       </div>
 
-      <div class="picker__group">
-        <span class="picker__label">玩具</span>
-        <div class="chips">
+      <div v-if="selectedFood" class="portion">
+        <div class="portion__label">
+          <b>{{ selectedFood.name }}</b>
+          <small>单份 {{ durationShort(selectedFood.travelMinutes) }} · 最多 {{ maxPortion }} 份</small>
+        </div>
+        <div class="stepper">
+          <button type="button" :disabled="foodCount <= 1" @click="setCount(foodCount - 1)">
+            −
+          </button>
+          <b>{{ foodCount }}</b>
+          <button type="button" :disabled="foodCount >= maxPortion" @click="setCount(foodCount + 1)">
+            ＋
+          </button>
+        </div>
+        <div class="portion__total">
+          <span>行程时长</span>
+          <b>{{ durationText(totalMinutes * 60) }}</b>
+        </div>
+      </div>
+
+      <div class="field">
+        <div class="field__head">
+          <span class="field__title">玩具<em>可选</em></span>
+          <span class="field__hint">只带 1 个，影响事件概率</span>
+        </div>
+        <div class="picks picks--toy">
           <button
             v-for="toy in toys"
             :key="toy.id"
             type="button"
-            class="chip"
-            :class="{ 'chip--on': toyId === toy.id }"
+            class="pick pick--sm"
+            :class="{ 'pick--on': toyId === toy.id }"
             @click="toyId = toy.id"
           >
-            <b>{{ toy.name }}</b>
-            <small>{{ toy.desc || toy.type }}</small>
+            <span class="pick__art">
+              <img v-if="toy.image" :src="travelAsset(toy.image)" alt="" loading="lazy">
+              <span v-else class="pick__art-text">{{ toy.name.slice(0, 1) }}</span>
+            </span>
+            <span class="pick__body">
+              <b>{{ toy.name }}</b>
+              <small>{{ toy.desc || toy.type }}</small>
+            </span>
           </button>
         </div>
       </div>
 
-      <div class="picker__group">
-        <span class="picker__label">宠物犬</span>
-        <div class="chips">
-          <button
+      <div class="field">
+        <div class="field__head">
+          <span class="field__title">宠物犬<em>必选</em></span>
+          <span class="field__hint">空闲狗可点「看护」启用；守护中要先收回才能出游</span>
+        </div>
+
+        <div v-if="guardDog" class="guardbar">
+          <img class="guardbar__art" :src="travelAsset(guardDog.image)" alt="">
+          <div class="guardbar__text">
+            <b>{{ guardDog.name }} 正在农场守护</b>
+            <small>收回后这只狗就能出门旅行</small>
+          </div>
+          <button type="button" class="guardbar__btn" :disabled="busy.withdrawDog" @click="emit('withdraw-dog')">
+            {{ busy.withdrawDog ? '收回中…' : '收回宠物' }}
+          </button>
+        </div>
+
+        <div class="picks picks--dog">
+          <div
             v-for="dog in dogs"
             :key="dog.id"
-            type="button"
-            class="chip"
-            :class="{ 'chip--on': dogId === dog.id }"
-            @click="dogId = dog.id"
+            class="pick pick--dog"
+            :class="[
+              `pick--${dogTone(dog)}`,
+              { 'pick--on': dogId === dog.id && !dogBlocked(dog).value },
+            ]"
+            role="button"
+            :tabindex="dogBlocked(dog).value ? -1 : 0"
+            @click="!dogBlocked(dog).value && (dogId = dog.id)"
+            @keydown.enter="!dogBlocked(dog).value && (dogId = dog.id)"
           >
-            <b>速度 {{ dog.speed }}</b>
-            <small>技能 {{ dog.skills.join(' / ') || '—' }}</small>
-          </button>
+            <span class="pick__art">
+              <img
+                v-if="dog.image"
+                :src="travelAsset(dog.image)"
+                alt=""
+                loading="lazy"
+                :style="dog.unlocked ? null : { filter: GRAY_FILTER }"
+              >
+              <span v-else class="pick__art-text">{{ dog.name.slice(0, 1) }}</span>
+            </span>
+            <span class="pick__body">
+              <b>{{ dog.name }}</b>
+              <small>旅行加快 +{{ dog.speedBonus }}%</small>
+              <span v-if="dog.skillList?.length" class="pick__skills">
+                <em v-for="skill in dog.skillList" :key="skill.id" :title="skill.desc">{{ skill.name }}</em>
+              </span>
+              <span class="pick__badges">
+                <em v-if="!dog.unlocked" class="badge badge--lock">未获得</em>
+                <em v-else-if="dog.guarding" class="badge badge--guard" title="在农场守护中，收回后才能出游">守护中</em>
+                <em
+                  v-else-if="dog.busy"
+                  class="badge badge--busy"
+                  :title="`${dog.name}正在旅途中，归家领取后才能再出门`"
+                >
+                  旅行中
+                </em>
+                <em v-else-if="dog.pendingClaim" class="badge badge--busy" title="已归家，等待领取结算">待结算</em>
+                <em v-else-if="dog.fatigued" class="badge badge--busy" title="刚结束行程，休息后才能再出门">疲劳中</em>
+                <em v-else class="badge badge--ok">可出游</em>
+              </span>
+            </span>
+            <button
+              v-if="dog.guarding"
+              type="button"
+              class="pick__recall"
+              :disabled="busy.withdrawDog"
+              @click.stop="emit('withdraw-dog')"
+            >
+              {{ busy.withdrawDog ? '收回中…' : '收回' }}
+            </button>
+            <button
+              v-else-if="canGuard(dog)"
+              type="button"
+              class="pick__guard"
+              :disabled="busy.deployDog"
+              @click.stop="emit('deploy-dog', dog.id)"
+            >
+              {{ busy.deployDog ? '启用中…' : '启用看护' }}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -211,7 +699,7 @@ function submitInvite() {
           :disabled="running || busy.place || !foodId || !toyId || !dogId"
           @click="submitPlace"
         >
-          {{ running ? '旅途中，等待归家' : busy.place ? '出发中…' : '出发旅行' }}
+          {{ running ? `${runningDogName}旅途中，等待归家` : busy.place ? '出发中…' : '出发旅行' }}
         </button>
       </div>
     </section>
@@ -219,26 +707,48 @@ function submitInvite() {
     <section class="company">
       <header class="picker__head">
         <h3>同游</h3>
-        <span>邀请好友一起旅行，收到邀请可直接接受</span>
+        <span>{{ alreadyCompanion ? '已有同行，不能再邀请好友' : '邀请好友一起旅行，同游可加速行程' }}</span>
       </header>
+
+      <div v-if="running && !alreadyCompanion" class="window" :class="{ 'window--closed': !inviteOpen }">
+        <span>宠物出门旅行 1 小时内可邀请好友</span>
+        <b v-if="inviteOpen">{{ durationText(inviteLeft) }}</b>
+        <b v-else>窗口已关闭</b>
+      </div>
 
       <div class="company__grid">
         <div class="company__col">
-          <h4>收到的邀请 <em>{{ received.length }}</em></h4>
+          <div class="company__head">
+            <h4>收到的邀请 <em>{{ received.length }}</em></h4>
+          </div>
           <ul v-if="received.length" class="people">
-            <li v-for="row in received" :key="row.uid" class="person">
-              <img v-if="row.avatar" class="person__avatar" :src="row.avatar" alt="">
-              <span v-else class="person__avatar person__avatar--text">{{ row.nickname.slice(0, 1) }}</span>
+            <li v-for="row in received" :key="row.uid" class="person person--linked">
+              <img
+                v-if="row.avatar && !failedAvatars.has(String(row.uid))"
+                class="person__avatar"
+                :src="row.avatar"
+                alt=""
+                @error="markAvatarFailed(String(row.uid))"
+              >
+              <span v-else class="person__avatar person__avatar--text">{{ (row.nickname || row.uid).slice(0, 1) }}</span>
               <div class="person__meta">
                 <b>{{ row.nickname || row.uid }}</b>
-                <small>Lv.{{ row.level }} · {{ inviteState(row.state) }}</small>
+                <small>
+                  总时长 {{ ((row.durationSec || 0) / 3600).toFixed(1) }} 时
+                  <template v-if="row.durationMin"> · 约 {{ Math.round(row.durationMin / 60) }} 小时</template>
+                </small>
               </div>
               <div class="person__actions">
-                <button type="button" class="mini mini--primary" :disabled="busy.accept" @click="emit('accept', row.uid)">
-                  接受
+                <button
+                  type="button"
+                  class="mini mini--primary"
+                  :disabled="busy.accept || running"
+                  @click="emit('join', { uid: String(row.uid), inviteCode: row.inviteCode, nickname: row.nickname || String(row.uid) }); emit('accept', String(row.uid))"
+                >
+                  {{ running ? '行程中' : '去准备' }}
                 </button>
-                <button type="button" class="mini" :disabled="busy.refuse" @click="emit('reject', row.uid)">
-                  拒绝
+                <button type="button" class="mini" :disabled="busy.refuse" @click="emit('reject', String(row.uid))">
+                  忽略
                 </button>
               </div>
             </li>
@@ -249,42 +759,127 @@ function submitInvite() {
         </div>
 
         <div class="company__col">
-          <h4>我发出的邀请 <em>{{ sent.length }}</em></h4>
-          <ul v-if="sent.length" class="people">
-            <li v-for="row in sent" :key="row.uid" class="person">
-              <img v-if="row.avatar" class="person__avatar" :src="row.avatar" alt="">
-              <span v-else class="person__avatar person__avatar--text">{{ row.nickname.slice(0, 1) }}</span>
-              <div class="person__meta">
-                <b>{{ row.nickname || row.uid }}</b>
-                <small>Lv.{{ row.level }}</small>
-              </div>
-              <span class="person__state" :class="{ 'person__state--done': row.state === 6 }">
-                {{ inviteState(row.state) }}
-              </span>
-            </li>
-          </ul>
-          <p v-else class="empty-line">
-            还没邀请过好友
-          </p>
-        </div>
-      </div>
+          <div class="company__head">
+            <h4>好友 <em>{{ filteredRows.length }}</em></h4>
+            <div class="company__tools">
+              <input
+                v-model="friendKeyword"
+                type="search"
+                class="company__search"
+                placeholder="搜索好友"
+              >
+              <button
+                v-if="!alreadyCompanion"
+                type="button"
+                class="company__uid"
+                :class="{ 'company__uid--on': uidOpen }"
+                @click="uidOpen = !uidOpen"
+              >
+                按 uid
+              </button>
+            </div>
+          </div>
 
-      <div class="company__invite">
-        <input
-          v-model="inviteUid"
-          type="text"
-          inputmode="numeric"
-          placeholder="输入好友 uid（数字）"
-          class="company__input"
-        >
-        <button
-          type="button"
-          class="company__send"
-          :disabled="busy.invite || !/^[1-9]\d{4,19}$/.test(inviteUid.trim())"
-          @click="submitInvite"
-        >
-          {{ busy.invite ? '发送中…' : '邀请同游' }}
-        </button>
+          <div v-if="uidOpen && !alreadyCompanion" class="company__invite">
+            <input
+              v-model="inviteUid"
+              type="text"
+              inputmode="numeric"
+              placeholder="好友 uid（数字）"
+              class="company__input"
+              @keyup.enter="submitInvite"
+            >
+            <button
+              type="button"
+              class="mini mini--primary"
+              :disabled="inviteBlocked() || !/^[1-9]\d{4,19}$/.test(inviteUid.trim())"
+              @click="submitInvite"
+            >
+              {{ busy.invite ? '发送中…' : '邀请' }}
+            </button>
+          </div>
+
+          <div v-if="alreadyCompanion" class="locked">
+            <span class="locked__mark">同行</span>
+            <p class="locked__title">
+              已有同行，不能再邀请好友哦
+            </p>
+            <p class="locked__hint">
+              {{ companionCount }} 位好友正在与你同游，行程结束后可再邀请
+            </p>
+          </div>
+
+          <template v-else>
+            <ul v-if="visibleRows.length" class="people">
+              <li
+                v-for="row in visibleRows"
+                :key="row.uid"
+                class="person"
+                :class="{ 'person--busy': row.state === FRIEND_STATE.TRAVELING }"
+              >
+                <img
+                  v-if="row.avatar && !failedAvatars.has(String(row.uid))"
+                  class="person__avatar"
+                  :src="row.avatar"
+                  alt=""
+                  @error="markAvatarFailed(String(row.uid))"
+                >
+                <span v-else class="person__avatar person__avatar--text">{{ (row.nickname || row.uid).slice(0, 1) }}</span>
+                <div class="person__meta">
+                  <b>{{ row.nickname || row.uid }}</b>
+                  <small>
+                    <template v-if="row.level">Lv.{{ row.level }}</template>
+                    <template v-else>UID {{ row.uid }}</template>
+                    <template v-if="row.state === FRIEND_STATE.TRAVELING">
+                      · 已出发 {{ durationText(elapsedOf(row)) }}
+                    </template>
+                  </small>
+                </div>
+                <button
+                  v-if="row.state === FRIEND_STATE.INVITABLE"
+                  type="button"
+                  class="mini mini--primary mini--invite"
+                  :disabled="inviteBlocked()"
+                  :title="inviteOpen ? '' : '已超出出发后 60 分钟的邀请窗口'"
+                  @click="inviteFriend(String(row.uid))"
+                >
+                  {{ busy.invite ? '邀请中…' : '邀请同游' }}
+                </button>
+                <span
+                  v-else-if="row.state === FRIEND_STATE.TRAVELING"
+                  class="person__state person__state--busy"
+                >
+                  旅行中 {{ durationText(elapsedOf(row)) }}
+                </span>
+                <span
+                  v-else-if="row.state === FRIEND_STATE.FATIGUED"
+                  class="person__state person__state--fatigue"
+                  title="好友的宠物疲劳中，休息后才能同游"
+                >
+                  疲劳中
+                </span>
+                <span v-else class="person__state person__state--done">
+                  {{ inviteState(row.state) }}
+                </span>
+              </li>
+            </ul>
+            <p v-else-if="friendKeyword.trim()" class="empty-line">
+              没找到匹配的好友
+            </p>
+            <p v-else class="empty-line">
+              好友列表为空，可用右上角「按 uid」邀请
+            </p>
+
+            <button
+              v-if="!expanded && hiddenCount > 0"
+              type="button"
+              class="company__more"
+              @click="expanded = true"
+            >
+              展开其余 {{ hiddenCount }} 位
+            </button>
+          </template>
+        </div>
       </div>
     </section>
   </div>
@@ -323,12 +918,19 @@ function submitInvite() {
   place-items: center;
   width: 42px;
   height: 42px;
+  overflow: hidden;
   flex: none;
   border-radius: 12px;
   font-size: 15px;
   font-weight: 700;
   color: var(--chuanshu-accent);
   background: var(--chuanshu-accent-soft);
+}
+.hero__avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #fff;
 }
 .hero__who b {
   font-size: 14px;
@@ -358,6 +960,126 @@ function submitInvite() {
 .hero__ghost:hover:not(:disabled) {
   color: var(--ui-ink);
   border-color: var(--ui-border-strong);
+}
+.levelbar {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-top: 12px;
+}
+.levelbar__lv {
+  flex: none;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #fff;
+  background: var(--chuanshu-accent);
+}
+.levelbar__meter {
+  flex: 1;
+  min-width: 60px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--ui-surface-soft);
+  overflow: hidden;
+}
+.levelbar__meter i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--chuanshu-accent) 55%, transparent), var(--chuanshu-accent));
+  transition: width 0.4s ease;
+}
+.levelbar__exp {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--ui-muted);
+  font-variant-numeric: tabular-nums;
+}
+.levelbar__skills {
+  display: flex;
+  gap: 4px;
+  flex: none;
+}
+.levelbar__skills em,
+.pick__skills em {
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-style: normal;
+  line-height: 15px;
+  color: var(--chuanshu-accent);
+  background: var(--chuanshu-accent-soft);
+  white-space: nowrap;
+}
+.pick__skills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin-top: 2px;
+}
+.crew {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.crew__tag {
+  flex: none;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 16px;
+}
+.crew__tag--solo {
+  color: var(--ui-muted);
+  background: var(--ui-surface-soft);
+}
+.crew__tag--coop {
+  color: #2f7a5a;
+  background: color-mix(in srgb, #2f7a5a 15%, transparent);
+}
+.crew__faces {
+  display: flex;
+  align-items: center;
+}
+.crew__face {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin-left: -6px;
+  border: 2px solid var(--ui-surface-solid);
+  border-radius: 50%;
+  overflow: hidden;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--ui-subtle);
+  background: var(--ui-surface-soft);
+}
+.crew__face:first-child {
+  margin-left: 0;
+}
+.crew__face--self {
+  border-color: color-mix(in srgb, var(--chuanshu-accent) 70%, var(--ui-surface-solid));
+  color: var(--chuanshu-accent);
+}
+.crew__face img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.crew__more {
+  margin-left: 4px;
+  font-size: 10.5px;
+  color: var(--ui-subtle);
+}
+.crew__who {
+  margin-left: 2px;
+  font-size: 10.5px;
+  color: var(--ui-muted);
 }
 .hero__progress {
   height: 5px;
@@ -391,9 +1113,180 @@ function submitInvite() {
   font-weight: 600;
   color: var(--ui-ink);
 }
+.hero__dog {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.hero__tag {
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-style: normal;
+  font-weight: 500;
+  line-height: 15px;
+}
+.hero__tag--go {
+  color: var(--chuanshu-accent);
+  background: var(--chuanshu-accent-soft);
+}
+.hero__tag--home {
+  color: var(--ui-subtle);
+  background: var(--ui-surface-soft);
+}
 .hero__code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   color: var(--chuanshu-accent);
+}
+.mailbox {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, #c9a227 40%, var(--ui-border));
+  border-radius: 12px;
+  background: linear-gradient(100deg,
+    color-mix(in srgb, #f6e6b6 55%, var(--ui-surface-solid)),
+    var(--ui-surface-solid));
+}
+.mailbox__badge {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border-radius: 9px;
+  font-size: 15px;
+  font-weight: 700;
+  color: #8a6a12;
+  background: #fff8e2;
+  border: 1px solid color-mix(in srgb, #c9a227 38%, transparent);
+}
+.mailbox__text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1;
+  min-width: 0;
+}
+.mailbox__text b {
+  font-size: 12.5px;
+  color: var(--ui-ink);
+}
+.mailbox__text small {
+  font-size: 10.5px;
+  color: #8a6a12;
+}
+.mailbox__btn {
+  flex: none;
+  padding: 5px 14px;
+  border: none;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #fff;
+  background: #c9a227;
+  cursor: pointer;
+}
+.mailbox__btn:disabled {
+  color: var(--ui-subtle);
+  background: var(--ui-surface-soft);
+  cursor: not-allowed;
+}
+.letterlog {
+  margin-bottom: 12px;
+  border: 1px solid var(--ui-border);
+  border-radius: 12px;
+  background: var(--ui-surface-solid);
+  overflow: hidden;
+}
+.letterlog__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 12px;
+  border: none;
+  font: inherit;
+  text-align: left;
+  background: transparent;
+  cursor: pointer;
+}
+.letterlog__head:hover {
+  background: var(--ui-surface-soft);
+}
+.letterlog__icon {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--ui-muted);
+  background: var(--ui-surface-soft);
+}
+.letterlog__title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ui-ink);
+}
+.letterlog__count {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--ui-subtle);
+}
+.letterlog__arrow {
+  width: 6px;
+  height: 6px;
+  margin-right: 2px;
+  border-right: 1.5px solid var(--ui-muted);
+  border-bottom: 1.5px solid var(--ui-muted);
+  transform: rotate(45deg) translateY(-2px);
+  transition: transform 0.18s ease;
+}
+.letterlog__arrow--open {
+  transform: rotate(-135deg) translateY(-2px);
+}
+.letterlog__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--ui-border);
+}
+.letterlog__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+}
+.letterlog__row + .letterlog__row {
+  border-top: 1px dashed var(--ui-border);
+}
+.letterlog__main {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.letterlog__main b {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ui-ink);
+}
+.letterlog__main small {
+  font-size: 10px;
+  color: var(--ui-subtle);
+}
+.letterlog__gifts {
+  flex: none;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  color: #8a6a12;
+  background: color-mix(in srgb, #f6e6b6 62%, var(--ui-surface-solid));
 }
 .picker,
 .company {
@@ -420,56 +1313,397 @@ function submitInvite() {
   font-size: 11px;
   color: var(--ui-subtle);
 }
-.picker__group {
+.coop {
   display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  margin-bottom: 10px;
-}
-.picker__label {
-  width: 54px;
-  flex: none;
-  padding-top: 7px;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+  padding: 6px 11px;
+  border: 1px solid color-mix(in srgb, var(--chuanshu-accent) 26%, transparent);
+  border-radius: 9px;
   font-size: 11.5px;
-  color: var(--ui-muted);
+  color: var(--chuanshu-accent);
+  background: var(--chuanshu-accent-soft);
 }
-.chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 7px;
+.coop__dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--chuanshu-accent);
+}
+.coop__text {
   flex: 1;
   min-width: 0;
 }
-.chip {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  padding: 6px 11px;
-  border: 1px solid var(--ui-border);
-  border-radius: 9px;
-  background: var(--ui-surface-soft);
-  cursor: pointer;
-  transition: border-color 0.15s ease, background 0.15s ease;
+.coop__text b {
+  font-weight: 600;
 }
-.chip b {
-  font-size: 12px;
+.coop__off {
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--chuanshu-accent) 32%, transparent);
+  border-radius: 999px;
+  font-size: 10.5px;
+  color: var(--chuanshu-accent);
+  background: transparent;
+  cursor: pointer;
+}
+.coop__off:hover {
+  background: color-mix(in srgb, var(--chuanshu-accent) 12%, transparent);
+}
+.field {
+  margin-bottom: 14px;
+}
+.field__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.field__title {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--ui-ink);
 }
-.chip small {
+.field__title em {
+  font-style: normal;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--chuanshu-accent);
+  background: var(--chuanshu-accent-soft);
+}
+.field__hint {
+  font-size: 10.5px;
+  color: var(--ui-subtle);
+}
+.picks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 8px;
+}
+.picks--toy {
+  grid-template-columns: repeat(auto-fill, minmax(146px, 1fr));
+}
+.picks--dog {
+  grid-template-columns: repeat(auto-fill, minmax(198px, 1fr));
+}
+.pick {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 10px;
+  border: 1px solid var(--ui-border);
+  border-radius: 11px;
+  background: var(--ui-surface-solid);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.15s ease;
+}
+.pick:hover:not(:disabled) {
+  border-color: var(--ui-border-strong);
+  transform: translateY(-1px);
+}
+.pick--on {
+  border-color: color-mix(in srgb, var(--chuanshu-accent) 62%, var(--ui-border));
+  background: color-mix(in srgb, var(--chuanshu-accent-soft) 68%, var(--ui-surface-solid));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--chuanshu-accent) 18%, transparent);
+}
+.pick--off {
+  cursor: not-allowed;
+  background: var(--ui-surface-soft);
+}
+/* 未获得：唯一使用灰图/灰字的态 */
+.pick--lock {
+  cursor: not-allowed;
+  border-style: dashed;
+}
+.pick--lock .pick__body b {
+  color: var(--ui-subtle);
+}
+/* 旅行中：蓝色，图片保持彩色 */
+.pick--trip {
+  cursor: default;
+  border-color: color-mix(in srgb, #3d7ea6 40%, var(--ui-border));
+  background: color-mix(in srgb, #3d7ea6 8%, var(--ui-surface-solid));
+}
+.pick--trip .badge--busy {
+  color: #3d7ea6;
+  background: color-mix(in srgb, #3d7ea6 16%, transparent);
+}
+.pick--trip .pick__art {
+  border: 1px solid color-mix(in srgb, #3d7ea6 26%, transparent);
+}
+/* 守护中：琥珀，图片保持彩色 */
+.pick--guard {
+  cursor: default;
+  border-color: color-mix(in srgb, #b4762b 44%, var(--ui-border));
+  background: color-mix(in srgb, #b4762b 10%, var(--ui-surface-solid));
+}
+/* 待结算 / 疲劳：中性但不用灰图 */
+.pick--rest {
+  cursor: not-allowed;
+  background: var(--ui-surface-soft);
+}
+.pick--rest .pick__art {
+  opacity: 0.85;
+}
+.pick__art {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--ui-surface-soft);
+}
+.pick__art img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.pick--sm .pick__art {
+  width: 38px;
+  height: 38px;
+}
+.pick__art-text {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ui-subtle);
+}
+.pick__rarity {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  padding: 0 4px;
+  border-radius: 999px;
+  font-size: 9px;
+  font-style: normal;
+  font-weight: 700;
+  color: #fff;
+  background: var(--chuanshu-accent);
+}
+.pick__body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+.pick__body b {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ui-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pick__body small {
+  font-size: 10px;
+  color: var(--ui-subtle);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pick__lock {
+  color: var(--ui-danger) !important;
+}
+.pick__price {
+  color: var(--chuanshu-accent) !important;
+}
+.pick__badges {
+  display: flex;
+  gap: 4px;
+  margin-top: 2px;
+}
+.badge {
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-style: normal;
+  line-height: 15px;
+}
+.badge--ok {
+  color: #2f7a5a;
+  background: color-mix(in srgb, #2f7a5a 14%, transparent);
+}
+.badge--guard {
+  color: #b4762b;
+  background: color-mix(in srgb, #b4762b 16%, transparent);
+}
+.badge--busy {
+  color: var(--ui-muted);
+  background: var(--ui-surface-soft);
+}
+.badge--lock {
+  color: var(--ui-subtle);
+  background: var(--ui-surface-soft);
+}
+.pick__recall {
+  flex: none;
+  padding: 3px 9px;
+  border: 1px solid color-mix(in srgb, #b4762b 42%, transparent);
+  border-radius: 999px;
+  font-size: 10px;
+  color: #b4762b;
+  background: transparent;
+  cursor: pointer;
+}
+.pick__recall:hover:not(:disabled) {
+  background: color-mix(in srgb, #b4762b 12%, transparent);
+}
+.pick__guard {
+  flex: none;
+  padding: 3px 10px;
+  border: 1px solid color-mix(in srgb, var(--chuanshu-accent) 46%, transparent);
+  border-radius: 999px;
+  font-size: 10px;
+  color: var(--chuanshu-accent);
+  background: transparent;
+  cursor: pointer;
+}
+.pick__guard:hover:not(:disabled) {
+  background: var(--chuanshu-accent-soft);
+}
+.pick__guard:disabled,
+.pick__recall:disabled {
+  color: var(--ui-subtle);
+  border-color: var(--ui-border);
+  cursor: not-allowed;
+}
+.portion {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 14px;
+  padding: 9px 12px;
+  border: 1px dashed color-mix(in srgb, var(--chuanshu-accent) 34%, var(--ui-border));
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--chuanshu-accent-soft) 42%, transparent);
+}
+.portion__label {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1;
+  min-width: 0;
+}
+.portion__label b {
+  font-size: 12.5px;
+  color: var(--ui-ink);
+}
+.portion__label small {
+  font-size: 10.5px;
+  color: var(--ui-muted);
+}
+.stepper {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--ui-border);
+  border-radius: 999px;
+  background: var(--ui-surface-solid);
+}
+.stepper button {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 22px;
+  border: none;
+  border-radius: 999px;
+  font-size: 13px;
+  line-height: 1;
+  color: var(--chuanshu-accent);
+  background: transparent;
+  cursor: pointer;
+}
+.stepper button:hover:not(:disabled) {
+  background: var(--chuanshu-accent-soft);
+}
+.stepper button:disabled {
+  color: var(--ui-subtle);
+  cursor: not-allowed;
+}
+.stepper b {
+  min-width: 22px;
+  font-size: 12.5px;
+  text-align: center;
+  color: var(--ui-ink);
+  font-variant-numeric: tabular-nums;
+}
+.portion__total {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  flex: none;
+}
+.portion__total span {
   font-size: 10px;
   color: var(--ui-subtle);
 }
-.chip:hover {
-  border-color: var(--ui-border-strong);
+.portion__total b {
+  font-size: 13px;
+  color: var(--chuanshu-accent);
+  font-variant-numeric: tabular-nums;
 }
-.chip--on {
-  border-color: color-mix(in srgb, var(--chuanshu-accent) 58%, var(--ui-border));
-  background: var(--chuanshu-accent-soft);
+.guardbar {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0 0 9px;
+  padding: 7px 10px;
+  border: 1px solid color-mix(in srgb, #b4762b 40%, var(--ui-border));
+  border-radius: 10px;
+  background: color-mix(in srgb, #b4762b 9%, transparent);
 }
-.chip--out b {
+.guardbar__art {
+  width: 30px;
+  height: 30px;
+  flex: none;
+  border-radius: 8px;
+  object-fit: contain;
+  background: var(--ui-surface-solid);
+}
+.guardbar__text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1;
+  min-width: 0;
+}
+.guardbar__text b {
+  font-size: 12px;
+  color: var(--ui-ink);
+}
+.guardbar__text small {
+  font-size: 10.5px;
+  color: var(--ui-muted);
+}
+.guardbar__btn {
+  flex: none;
+  padding: 4px 12px;
+  border: none;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #fff;
+  background: #b4762b;
+  cursor: pointer;
+}
+.guardbar__btn:disabled {
   color: var(--ui-subtle);
+  background: var(--ui-surface-soft);
+  cursor: not-allowed;
 }
 .picker__foot {
   display: flex;
@@ -507,16 +1741,79 @@ function submitInvite() {
   background: var(--ui-surface-soft);
   cursor: not-allowed;
 }
+.window {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 0 12px;
+  padding: 7px 12px;
+  border: 1px solid color-mix(in srgb, var(--chuanshu-accent) 26%, transparent);
+  border-radius: 9px;
+  font-size: 11.5px;
+  color: var(--chuanshu-accent);
+  background: var(--chuanshu-accent-soft);
+}
+.window b {
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.window--closed {
+  color: var(--ui-muted);
+  background: var(--ui-surface-soft);
+  border-color: var(--ui-border);
+}
+.locked {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 22px 16px;
+  border: 1px dashed color-mix(in srgb, var(--chuanshu-accent) 30%, var(--ui-border));
+  border-radius: 10px;
+  text-align: center;
+  background: color-mix(in srgb, var(--chuanshu-accent-soft) 48%, transparent);
+}
+.locked__mark {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #fff;
+  background: var(--chuanshu-accent);
+}
+.locked__title {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ui-ink);
+}
+.locked__hint {
+  margin: 0;
+  font-size: 11px;
+  color: var(--ui-subtle);
+}
 .company__grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
   gap: 14px;
 }
+.company__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 0 8px;
+  min-height: 24px;
+}
 .company__col h4 {
   display: flex;
   align-items: baseline;
   gap: 6px;
-  margin: 0 0 8px;
+  margin: 0;
   font-size: 12.5px;
   font-weight: 600;
   color: var(--ui-muted);
@@ -542,6 +1839,14 @@ function submitInvite() {
   border: 1px solid var(--ui-border);
   border-radius: 10px;
   background: var(--ui-surface-soft);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.person:hover {
+  border-color: var(--ui-border-strong);
+}
+.person--linked {
+  background: color-mix(in srgb, var(--chuanshu-accent-soft) 46%, var(--ui-surface-soft));
+  border-color: color-mix(in srgb, var(--chuanshu-accent) 24%, var(--ui-border));
 }
 .person__avatar {
   width: 30px;
@@ -587,6 +1892,30 @@ function submitInvite() {
 .person__state--done {
   color: var(--ui-primary);
 }
+.person__state--busy {
+  flex: none;
+  padding: 3px 9px;
+  border: 1px solid var(--ui-border);
+  border-radius: 999px;
+  font-size: 10.5px;
+  color: var(--ui-muted);
+  background: var(--ui-surface-solid);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.person--busy .person__avatar {
+  opacity: 0.7;
+}
+.person__state--fatigue {
+  flex: none;
+  padding: 3px 9px;
+  border: 1px solid var(--ui-border);
+  border-radius: 999px;
+  font-size: 10.5px;
+  color: var(--ui-subtle);
+  background: var(--ui-surface-soft);
+  white-space: nowrap;
+}
 .mini {
   padding: 4px 10px;
   border: 1px solid var(--ui-border);
@@ -605,6 +1934,19 @@ function submitInvite() {
   color: #fff;
   background: var(--chuanshu-accent);
 }
+.mini--primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+.mini--primary:disabled {
+  color: #fff;
+  background: color-mix(in srgb, var(--chuanshu-accent) 42%, var(--ui-surface-soft));
+  cursor: not-allowed;
+}
+.mini--invite {
+  flex: none;
+  padding: 4px 12px;
+  font-weight: 600;
+}
 .empty-line {
   margin: 0;
   padding: 18px 10px;
@@ -614,20 +1956,63 @@ function submitInvite() {
   color: var(--ui-subtle);
   text-align: center;
 }
+.company__tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.company__search {
+  width: 112px;
+  padding: 4px 10px;
+  border: 1px solid var(--ui-border);
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--ui-ink);
+  background: var(--ui-surface-soft);
+  outline: none;
+  appearance: none;
+  transition: border-color 0.15s ease, width 0.18s ease;
+}
+.company__search:focus {
+  width: 148px;
+  border-color: color-mix(in srgb, var(--chuanshu-accent) 52%, var(--ui-border));
+}
+.company__search::-webkit-search-cancel-button {
+  appearance: none;
+}
+.company__uid {
+  padding: 4px 10px;
+  border: 1px solid var(--ui-border);
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--ui-muted);
+  background: var(--ui-surface-solid);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+.company__uid:hover {
+  color: var(--ui-ink);
+  border-color: var(--ui-border-strong);
+}
+.company__uid--on {
+  color: var(--chuanshu-accent);
+  border-color: color-mix(in srgb, var(--chuanshu-accent) 46%, var(--ui-border));
+  background: var(--chuanshu-accent-soft);
+}
 .company__invite {
   display: flex;
-  gap: 8px;
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px dashed var(--ui-border);
+  gap: 6px;
+  margin: 0 0 8px;
 }
 .company__input {
   flex: 1;
   min-width: 0;
-  padding: 8px 12px;
+  padding: 5px 11px;
   border: 1px solid var(--ui-border);
-  border-radius: 9px;
-  font-size: 12.5px;
+  border-radius: 999px;
+  font-size: 11.5px;
   color: var(--ui-ink);
   background: var(--ui-surface-soft);
   outline: none;
@@ -635,21 +2020,19 @@ function submitInvite() {
 .company__input:focus {
   border-color: color-mix(in srgb, var(--chuanshu-accent) 52%, var(--ui-border));
 }
-.company__send {
-  padding: 8px 18px;
-  border: 1px solid var(--ui-border);
+.company__more {
+  width: 100%;
+  margin-top: 7px;
+  padding: 6px 0;
+  border: 1px dashed var(--ui-border);
   border-radius: 9px;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--ui-ink);
-  background: var(--ui-surface-soft);
+  font-size: 11px;
+  color: var(--ui-muted);
+  background: transparent;
   cursor: pointer;
 }
-.company__send:hover:not(:disabled) {
+.company__more:hover {
+  color: var(--ui-ink);
   border-color: var(--ui-border-strong);
-}
-.company__send:disabled {
-  color: var(--ui-subtle);
-  cursor: not-allowed;
 }
 </style>

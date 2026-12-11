@@ -37,20 +37,110 @@ export interface TravelTripDto {
   remaining: TravelItemDto[]
 }
 
+export interface TravelLetterDto {
+  /** 1 = 待领取 */
+  state: number
+  letterId: string
+  createdAt: number
+  beginTime: number
+  dogId: string
+  dogName: string
+  rewards: Array<{ id: string, count: number, name: string }>
+}
+
+/** 已领取信件记录：服务端领完就把这封信从 TravelData.field 9 里删掉，只能本地留档。 */
+export interface TravelLetterLogDto {
+  /** letterId + createdAt，够防重复 */
+  key: string
+  letterId: string
+  dogName: string
+  /** 服务端下发这封信的时间 */
+  createdAt: number
+  claimedAt: number
+  rewards: Array<{ id: string, count: number, name: string }>
+}
+
+export interface TravelCollectionDto {
+  id: string
+  name: string
+  desc: string
+  effectDesc: string
+  rarity: number
+  rarityColor: string
+  series: string
+  image: string
+  /** 出自哪个城市（TravelCity.collect_list）：详情里作为「获取途径」 */
+  city: string
+  /** 获取途径文案，后端已拼好 */
+  wayDesc: string
+  /** 已收进珍藏室 */
+  owned: boolean
+  count: number
+}
+
+export interface TravelShopDto {
+  price: number
+  currencyId: string
+  currency: string
+  cond: string
+}
+
 export interface TravelFoodDto extends TravelItemDto {
   level: number
+  /** 稀有度配色（后端从 ItemInfo.rarity_color 带下来，卡片描边用） */
+  rarityColor: string
   placeMax: number
+  /** 单份时长（分钟），出发时长 = travelMinutes × 份数 */
   travelMinutes: number
   tag: string
   effects: string
   unlocked: boolean
   owned: number
+  /** 解锁所需旅行等级（服务端档位 + 条件文案） */
+  unlockLevel: number
+  unlockTitle: string
+  unlockValue: string
+  /** 单份售价；0 表示不需购买 */
+  price: number
+  currency: string
+  shop: TravelShopDto | null
+}
+
+export interface TravelSkillDto {
+  id: string
+  name: string
+  desc: string
 }
 
 export interface TravelDogDto {
   id: string
+  name: string
   speed: number
   skills: string[]
+  /** 技能明细：长见识 / 导航仪 / 不白来 / 伴手礼 */
+  skillList: TravelSkillDto[]
+  /** 旅行加快百分比（speed / 100） */
+  speedBonus: number
+  skillDesc: string
+  image: string
+  /** 已拥有（未拥有的不能选） */
+  unlocked: boolean
+  /** trip.field 2 的原始状态：0 空闲 / 2 旅行中 / 3 已归家待领取 / 4 疲劳中 */
+  state: number
+  /** 正在旅行 */
+  busy: boolean
+  /** 已归家待领取结算（结案后回到 0） */
+  pendingClaim: boolean
+  /** 疲劳中（按好友侧枚举同义处理） */
+  fatigued: boolean
+  /** 正在农场守护：要先收回才能出游 */
+  guarding: boolean
+  shop: TravelShopDto | null
+}
+
+export interface TravelToyDto extends TravelItemDto {
+  type: string
+  desc: string
 }
 
 export interface TravelCityDto {
@@ -60,6 +150,8 @@ export interface TravelCityDto {
   hidden: boolean
   discovered: boolean
   cards: TravelCardDto[]
+  /** 地图图标名（img_petTrevelIcon_city0…），已解锁用彩色图 */
+  image?: string
   position: { x: number, y: number }
 }
 
@@ -68,7 +160,17 @@ export interface TravelInviteDto {
   nickname: string
   avatar: string
   level: number
+  /** 1=可邀请 3=好友旅行中 6=已同行 */
   state: number
+  beginTime: number
+  endTime: number
+  /** 好友已旅行秒数（界面「旅行中 2时44分」= 该值，不是剩余时间） */
+  elapsedSec: number
+  remainingSec: number
+  /** 收到邀请时：整段行程秒数 / 分钟数（界面「总时长 3.3时」） */
+  durationSec: number
+  durationMin: number
+  inviteCode: string
   invitedAt: number
   gifts: TravelItemDto[]
 }
@@ -87,10 +189,24 @@ export interface TravelActivityDto {
   beginTime: number
   endTime: number
   active: boolean
+  /** 宠物寄回来的信（TravelData.field 9） */
+  letters: TravelLetterDto[]
+  /** 文创藏品（旅行纪念第二 tab） */
+  collections: TravelCollectionDto[]
+  /** 卡牌碎片·川蜀（明信片册顶部持有数） */
+  cardChip: { id: string, name: string, desc: string, image: string, count: number }
   trip: TravelTripDto
+  /** 宠物游历等级 / 当前等级内经验 / 升到下一级所需经验 */
+  level: number
+  exp: number
+  nextLevelExp: number
+  /** 当前等级解锁的宠物特长 */
+  levelSkills: TravelSkillDto[]
+  /** 当前守护中的宠物犬 id；非空时对应狗要先收回才能出游 */
+  guardDogId: string
   dogs: TravelDogDto[]
   foods: TravelFoodDto[]
-  toys: Array<TravelItemDto & { type: string, desc: string }>
+  toys: TravelToyDto[]
   cities: TravelCityDto[]
   collection: {
     total: number
@@ -103,6 +219,15 @@ export interface TravelActivityDto {
     sent: TravelInviteDto[]
     received: TravelInviteDto[]
     inviteCode: string
+    /** 本次已结伴的同游人数（TravelData.field 11.4），>0 时不能再邀请 */
+    companionCount: number
+    /** 正在同游的好友（ListSentInvites state=6 的行；接受方可能为空，只剩人数） */
+    companions: Array<{ uid: string, nickname: string, avatar: string }>
+    alreadyCompanion: boolean
+    /** 出发后 60 分钟内可邀请 */
+    inviteWindowSec: number
+    inviteDeadline: number
+    inviteOpen: boolean
   }
 }
 
@@ -146,7 +271,32 @@ export const useTravelStore = defineStore('travel', () => {
   const notice = ref('')
   const pending = ref<Record<string, boolean>>({})
   const loadedAccountId = ref('')
+  /** 已领信件记录：服务端领完就从 TravelData.field 9 删掉，只能自己在本地留档 */
+  const letterLog = ref<TravelLetterLogDto[]>([])
   let sequence = 0
+
+  const LETTER_LOG_LIMIT = 30
+  function letterLogKey(accountId: string) {
+    return `chuanshu:letter-log:${accountId}`
+  }
+  function readLetterLog(accountId: string): TravelLetterLogDto[] {
+    try {
+      const raw = localStorage.getItem(letterLogKey(accountId))
+      const rows = raw ? JSON.parse(raw) : []
+      return Array.isArray(rows) ? rows.filter((row: any) => row && row.key) : []
+    }
+    catch {
+      return []
+    }
+  }
+  function writeLetterLog(accountId: string, rows: TravelLetterLogDto[]) {
+    try {
+      localStorage.setItem(letterLogKey(accountId), JSON.stringify(rows.slice(0, LETTER_LOG_LIMIT)))
+    }
+    catch {
+      // 隐私模式下写不进去不影响领取本身
+    }
+  }
 
   const tripRunning = computed(() => activity.value?.trip.status === 1)
   const claimableCount = computed(() => pass.value?.claimable.length || 0)
@@ -173,6 +323,7 @@ export const useTravelStore = defineStore('travel', () => {
         return false
       activity.value = payload<TravelActivityDto>(response)
       loadedAccountId.value = id
+      letterLog.value = readLetterLog(id)
       return true
     }
     catch (loadError) {
@@ -227,14 +378,26 @@ export const useTravelStore = defineStore('travel', () => {
     }
   }
 
-  function place(accountId: string, input: { foodId?: string, toyId?: string, dogId?: string }) {
+  function place(
+    accountId: string,
+    input: {
+      foodId?: string
+      /** 食物份数：每份按 travelMinutes 叠加（2 份宠物香肠 = 8 小时） */
+      foodCount?: number
+      toyId?: string
+      dogId?: string
+      companionUid?: string
+      inviteCode?: string
+    },
+  ) {
     const id = String(accountId || '')
     return mutate('place', async () => {
       const response = await api.post('/api/activity-center/travel/place', input, {
         headers: { 'x-account-id': id },
         skipErrorToast: true,
       } as any)
-      notice.value = '已出发，宠物开始旅行'
+      const extra = input.foodCount && input.foodCount > 1 ? `（${input.foodCount} 份食物）` : ''
+      notice.value = input.companionUid ? `已与好友结伴出发${extra}` : `已出发，宠物开始旅行${extra}`
       return payload<any>(response)
     }, () => load(id, true))
   }
@@ -280,6 +443,77 @@ export const useTravelStore = defineStore('travel', () => {
     })
   }
 
+  /** 收回守护中的宠物犬（DogService.WithdrawDog，空请求），收回后才能去旅行。 */
+  function withdrawGuardDog(accountId: string) {
+    const id = String(accountId || '')
+    return mutate('withdrawDog', async () => {
+      const response = await api.post('/api/activity-center/travel/dog/withdraw', {}, {
+        headers: { 'x-account-id': id },
+        skipErrorToast: true,
+      } as any)
+      const result = payload<{ ok: boolean, dogId: string }>(response)
+      notice.value = result.dogId ? '宠物已收回，可以出门旅行了' : '已收回守护宠物'
+      return result
+    }, () => load(id, true))
+  }
+
+  /**
+   * 启用看护（DogService.DeployDog）。守护与旅行只对同一只狗互斥：
+   * 另一只狗在旅途中也能给这只狗启用看护，所以这里不做旅行前置判断。
+   */
+  function deployGuardDog(accountId: string, dogId: string) {
+    const id = String(accountId || '')
+    return mutate('deployDog', async () => {
+      const response = await api.post('/api/activity-center/travel/dog/deploy', { dogId }, {
+        headers: { 'x-account-id': id },
+        skipErrorToast: true,
+      } as any)
+      const result = payload<{ ok: boolean, dogId: string, name?: string }>(response)
+      notice.value = `${result.name || '宠物'} 已开始看护，可随时收回`
+      return result
+    }, () => load(id, true))
+  }
+
+  /** 领到的奖励写进本地记录：奖励 id/count 来自服务端回包，名字用待领信件里的对应项 */
+  function rememberLetterClaim(accountId: string, letter: TravelLetterDto, rewards: TravelLetterLogDto['rewards']) {
+    const key = `${letter.letterId}-${letter.createdAt}`
+    const rows = readLetterLog(accountId).filter(row => row.key !== key)
+    rows.unshift({
+      key,
+      letterId: letter.letterId,
+      dogName: letter.dogName,
+      createdAt: letter.createdAt,
+      claimedAt: Math.floor(Date.now() / 1000),
+      rewards,
+    })
+    letterLog.value = rows.slice(0, LETTER_LOG_LIMIT)
+    writeLetterLog(accountId, letterLog.value)
+  }
+
+  /** 领取宠物寄回的信件奖励（TravelService.ClaimLetter）。 */
+  function claimLetter(accountId: string) {
+    const id = String(accountId || '')
+    return mutate('claimLetter', async () => {
+      // 领之前先记下这封信：服务端领完就删，之后再读不到信纸与狗名
+      const letter = activity.value?.letters.find(row => row.state === 1) || null
+      const response = await api.post('/api/activity-center/travel/letter/claim', {}, {
+        headers: { 'x-account-id': id },
+        skipErrorToast: true,
+      } as any)
+      const result = payload<{ ok: boolean, rewards: Array<{ id: string, count: number }> }>(response)
+      // 回包只给 id+count，名字从待领信件的 rewards 里按 id 反查，不假定是金豆
+      const rewards = (result.rewards || []).map(item => ({
+        ...item,
+        name: letter?.rewards.find(row => row.id === item.id)?.name || '',
+      }))
+      const gained = rewards.map(item => `${item.name || '道具'} ×${item.count}`).join('、')
+      notice.value = rewards.length ? `已领取信件奖励：${gained}` : '已领取信件'
+      if (letter)
+        rememberLetterClaim(id, letter, rewards)
+      return result
+    }, () => load(id, true))
+  }
+
   function claimInitial(accountId: string) {
     const id = String(accountId || '')
     return mutate('initial', async () => {
@@ -307,6 +541,8 @@ export const useTravelStore = defineStore('travel', () => {
     notice,
     pending,
     loadedAccountId,
+    /** 已领信件记录（本地留档，按账号隔离） */
+    letterLog,
     tripRunning,
     claimableCount,
     load,
@@ -316,6 +552,9 @@ export const useTravelStore = defineStore('travel', () => {
     replyInvite,
     claimPass,
     claimInitial,
+    claimLetter,
+    withdrawGuardDog,
+    deployGuardDog,
     clearFeedback,
   }
 })
