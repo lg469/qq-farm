@@ -7,6 +7,7 @@ import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import api, { getApiErrorMessage } from '@/api'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
+import BaseSelect from '@/components/ui/BaseSelect.vue'
 import BaseTextarea from '@/components/ui/BaseTextarea.vue'
 import { runWxLoginStatusPoll } from '@/utils/wx-login-poll'
 
@@ -33,6 +34,62 @@ const wxStatus = ref('')
 const wxError = ref('')
 const wxLoading = ref(false)
 const wxQrUrl = ref('')
+
+interface WxScanChannel {
+  id: string
+  label: string
+  description: string
+  can_refresh: boolean
+  available: boolean
+}
+
+// 渠道列表与顺序全部由后端注册表下发；这里只保留一份兜底，避免旧服务端接口缺失时无法扫码。
+const wxChannels = ref<WxScanChannel[]>([])
+const wxChannel = ref('gameassist')
+const wxActiveChannelCanRefresh = ref(true)
+const wxChannelOptions = computed(() => wxChannels.value.map(item => ({
+  label: item.available ? item.label : `${item.label}(已失效)`,
+  value: item.id,
+  disabled: !item.available,
+})))
+const wxChannelDescription = computed(() => {
+  const active = wxChannels.value.find(item => item.id === wxChannel.value)
+  if (!active)
+    return ''
+  return active.available ? active.description : `${active.description} · 该渠道已停用`
+})
+
+async function loadWxChannels() {
+  try {
+    const { data } = await api.get('/api/wx-login/channels', { timeout: 15000, skipErrorToast: true } as any)
+    const list = data?.data?.channels
+    if (!data?.ok || !Array.isArray(list))
+      return
+    wxChannels.value = list as WxScanChannel[]
+    // 编辑态优先沿用账号原来的可用渠道，其次用服务端默认（PC 应用宝）。
+    const preferred = String(props.editData?.wxLoginProvider || '')
+    const usable = (id: string) => list.some((item: any) => item.id === id && item.available)
+    if (preferred && usable(preferred))
+      wxChannel.value = preferred
+    else if (!usable(wxChannel.value))
+      wxChannel.value = String(data.data.default_channel || list.find((item: any) => item.available)?.id || 'appstore')
+  }
+  catch {
+    if (!wxChannels.value.length) {
+      wxChannels.value = [
+        { id: 'appstore', label: '应用宝', description: '微信扫码 · 需小游戏权限', can_refresh: true, available: true },
+        { id: 'gameassist', label: '腾讯手游助手', description: '微信扫码 · 支持自动连回', can_refresh: true, available: true },
+        { id: 'ldplayer', label: '雷电模拟器', description: '微信扫码 · 一次性票据，掉线需重扫', can_refresh: false, available: true },
+      ]
+    }
+  }
+}
+
+// 渠道一换，旧二维码就属于上一个渠道，必须重新取码。
+function onWxChannelChange() {
+  if (props.show && activeLoginTab.value === 'wx_qr')
+    void startWxLogin()
+}
 let wxPollTimer: ReturnType<typeof setTimeout> | undefined
 let wxQrObjectUrl = ''
 let wxFlowVersion = 0
@@ -40,6 +97,11 @@ let wxPollController: AbortController | undefined
 let wxPollInFlight: Promise<void> | undefined
 let wxPollKey = ''
 let wxPendingCode = ''
+// 编辑态扫码时，后端 /api/wx-login/tasks/:id/code 已经把 Code 和凭据写回账号；
+// 后续保存账号接口必须知道这一点，否则会把同一个 Code 误判成「已经用过」。
+let wxPendingCodeSaved = false
+// 扫码确认后后端会返回续期凭据（refreshtoken 等），随账号一起保存才能免扫码续期。
+let wxPendingCredential: Record<string, any> | null = null
 const qqTaskId = ref('')
 const qqStatus = ref('')
 const qqError = ref('')
@@ -101,12 +163,19 @@ function clearQrNameSubmitTimer() {
   }
 }
 
-async function addQrAccount(platform: 'wx' | 'qq', code: string, nickname: string) {
+async function addQrAccount(platform: 'wx' | 'qq', code: string, nickname: string, credential: Record<string, any> | null = null, codeSaved = false) {
   const name = form.name.trim() || nickname
-  if (platform === 'wx')
+  if (platform === 'wx') {
     wxPendingCode = code
-  else
+    wxPendingCodeSaved = codeSaved
+    // 部分环境不回传 refreshtoken，但 loginBuffer 仍是长效凭证，
+    // 不能因为缺刷新令牌就把整套续期凭据丢掉。
+    if (credential && (credential.refreshtoken || credential.loginBuffer || credential.expires_at))
+      wxPendingCredential = credential
+  }
+  else {
     qqPendingCode = code
+  }
 
   if (!name) {
     if (platform === 'wx') {
@@ -127,11 +196,13 @@ async function addQrAccount(platform: 'wx' | 'qq', code: string, nickname: strin
 async function submitPendingQrAccount(platform: 'wx' | 'qq') {
   const name = form.name.trim() || props.editData?.name || ''
   const code = platform === 'wx' ? wxPendingCode : qqPendingCode
+  const codeSaved = platform === 'wx' && wxPendingCodeSaved
   if (!name || !code || !props.show || activeLoginTab.value !== `${platform}_qr`)
     return
 
   if (platform === 'wx') {
     wxPendingCode = ''
+    wxPendingCodeSaved = false
     wxError.value = ''
     wxStatus.value = props.editData ? '正在重新登录...' : '正在添加账号...'
   }
@@ -141,13 +212,45 @@ async function submitPendingQrAccount(platform: 'wx' | 'qq') {
     qqStatus.value = props.editData ? '正在重新登录...' : '正在添加账号...'
   }
 
-  const payload: any = { name, code, platform, loginType: 'manual' }
+  const credential = platform === 'wx' ? wxPendingCredential : null
+  const payload: any = {
+    // 编辑态重扫时直接更新原账号，不再靠备注名碰巧匹配（不匹配会新增重复账号）。
+    ...(props.editData?.id ? { id: String(props.editData.id) } : {}),
+    name,
+    code,
+    platform,
+    loginType: 'manual',
+    // 重新登录即代表上一次的续期失败已恢复：显式清空失败标记，
+    // 否则账号管理页会一直显示「待续期」的琥珀色。
+    wxCredentialRefreshError: '',
+    wxCredentialLastAttemptAt: Date.now(),
+    ...(codeSaved ? { wxQrCodeSaved: true } : {}),
+    ...(credential
+      ? {
+          wxid: credential.wxid,
+          refreshtoken: credential.refreshtoken,
+          accesstoken: credential.accesstoken,
+          loginBuffer: credential.loginBuffer,
+          wxLoginProvider: credential.wxLoginProvider,
+          expires_in: credential.expires_in,
+          expires_at: credential.expires_at,
+          wxCredentialRefreshedAt: Number(credential.wxCredentialRefreshedAt) || Date.now(),
+        }
+      : {}),
+  }
   const saved = await addAccount(payload, !!props.editData)
-  if (!saved && props.show && activeLoginTab.value === `${platform}_qr`) {
-    if (platform === 'wx')
+  if (saved) {
+    wxPendingCredential = null
+    wxPendingCodeSaved = false
+  }
+  else if (props.show && activeLoginTab.value === `${platform}_qr`) {
+    if (platform === 'wx') {
       wxPendingCode = code
-    else
+      wxPendingCodeSaved = codeSaved
+    }
+    else {
       qqPendingCode = code
+    }
   }
 }
 
@@ -245,7 +348,9 @@ function resetWxLogin() {
   wxError.value = ''
   wxQrUrl.value = ''
   wxLoading.value = false
+  wxPendingCredential = null
   wxPendingCode = ''
+  wxPendingCodeSaved = false
   clearQrNameSubmitTimer()
 }
 
@@ -256,15 +361,20 @@ function isWxFlowActive(taskId: string, flowVersion: number) {
 async function getWxCodeAndAdd(taskId: string, flowVersion: number) {
   if (!isWxFlowActive(taskId, flowVersion))
     return
-  const codeResult = await api.post(`/api/wx-login/tasks/${taskId}/code`)
+  // 编辑态重扫把账号 id 一并交给后端，让新凭据直接写回原账号；
+  // 即便前端后续保存失败，也不会留下旧 token / 旧错误标记。
+  const editAccountId = props.editData?.id ? String(props.editData.id) : ''
+  const codeResult = await api.post(`/api/wx-login/tasks/${taskId}/code`, editAccountId ? { account_id: editAccountId } : undefined)
   if (!isWxFlowActive(taskId, flowVersion))
     return
   const code = String(codeResult.data?.data?.code || '').trim()
   const nickname = String(codeResult.data?.data?.nickname || '').trim()
+  const credential = codeResult.data?.data?.credential || null
+  const codeSaved = codeResult.data?.data?.code_saved === true
   if (!code)
     throw new Error('未获取到登录 Code')
 
-  await addQrAccount('wx', code, nickname)
+  await addQrAccount('wx', code, nickname, credential, codeSaved)
 }
 
 async function confirmWxLogin(taskId: string, flowVersion: number) {
@@ -357,11 +467,12 @@ async function startWxLogin() {
   const flowVersion = wxFlowVersion
   wxLoading.value = true
   try {
-    const response = await api.post('/api/wx-login/tasks', { app_id: 'wx5306c5978fdb76e4' })
+    const response = await api.post('/api/wx-login/tasks', { app_id: 'wx5306c5978fdb76e4', channel: wxChannel.value })
     const task = response.data?.data
     const taskId = String(task?.task_id || '')
     if (!taskId)
       throw new Error('未创建登录任务')
+    wxActiveChannelCanRefresh.value = task?.can_refresh !== false
     if (flowVersion !== wxFlowVersion) {
       void api.delete(`/api/wx-login/tasks/${taskId}`, { skipErrorToast: true } as any).catch(() => undefined)
       return
@@ -588,6 +699,7 @@ watch(() => props.show, (newVal) => {
     errorMessage.value = ''
     activeLoginTab.value = 'code'
     resetWxLogin()
+    void loadWxChannels()
     void loadLoginSettings()
     if (props.editData) {
       form.name = props.editData.name || ''
@@ -711,6 +823,22 @@ onBeforeUnmount(() => {
             placeholder="留空时使用微信昵称"
             class="farm-input"
           />
+          <div class="space-y-1.5">
+            <BaseSelect
+              v-model="wxChannel"
+              label="扫码渠道"
+              placeholder="请选择扫码渠道"
+              :options="wxChannelOptions"
+              :disabled="wxLoading"
+              @change="onWxChannelChange"
+            />
+            <p v-if="wxChannelDescription" class="text-xs" :style="{ color: 'var(--theme-text)', opacity: 0.65 }">
+              {{ wxChannelDescription }}
+            </p>
+            <p v-if="!wxActiveChannelCanRefresh" class="text-xs text-amber-600">
+              当前渠道为一次性票据，掉线后需重新扫码
+            </p>
+          </div>
           <div class="min-h-64 flex flex-col items-center justify-center gap-3">
             <div v-if="wxQrUrl" class="bg-white p-2">
               <img :src="wxQrUrl" alt="微信登录二维码" class="h-52 w-52">

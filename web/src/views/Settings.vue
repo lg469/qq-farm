@@ -12,6 +12,7 @@ import api, { getApiErrorMessage } from '@/api'
 import AccountModal from '@/components/AccountModal.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import PageTabs from '@/components/PageTabs.vue'
+import AccountKeepAliveCard from '@/components/settings/AccountKeepAliveCard.vue'
 import AutomationSettingsForm from '@/components/settings/AutomationSettingsForm.vue'
 import BagSeedPriorityItem from '@/components/settings/BagSeedPriorityItem.vue'
 import GiftCodeRedeemCard from '@/components/settings/GiftCodeRedeemCard.vue'
@@ -2001,6 +2002,8 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </div>
+
+          <AccountKeepAliveCard @notify="showAlert" />
 
           <AccountModal
             :show="showModal"
