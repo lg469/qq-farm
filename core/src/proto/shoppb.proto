@@ -142,7 +142,7 @@ message RefreshShopInfoReply {
 
 message RefreshShopBuyRequest {
     int64 shop_id = 1;    // 8
-    int64 source = 2;     // 抓包为 1
+    int64 source = 2;     // 购买来源：1=旧版(2026-12-04 抓包)，2=1.18.1.19 起服务端要求(2026-12-12 抓包成功值)
     int64 index = 3;      // RefreshShopGoods.index
     int64 count = 4;      // 购买份数
 }

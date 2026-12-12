@@ -7,10 +7,12 @@ const protobuf = require('protobufjs');
 const network = require('../dist/utils/network');
 const captured = [];
 let forcedInfoReply = null;
+let forcedBuyReply = null;
 const originalSend = network.sendMsgAsync;
 network.sendMsgAsync = async (service, method, body) => {
     captured.push({ service, method, body: Buffer.from(body) });
     if (method === 'RefreshShopInfo' && forcedInfoReply) return { body: Buffer.from(forcedInfoReply, 'hex') };
+    if (method === 'RefreshShopBuy' && forcedBuyReply) return { body: Buffer.from(forcedBuyReply, 'hex') };
     return { body: Buffer.alloc(0) };
 };
 
@@ -49,7 +51,7 @@ test('稀有商店协议与抓包字节一致', async () => {
     const infoReq = root.lookupType('gamepb.shoppb.RefreshShopInfoRequest');
     assert.equal(Buffer.from(infoReq.encode(infoReq.create({ shop_id: 8 })).finish()).toString('hex'), '0808');
     const buyReq = root.lookupType('gamepb.shoppb.RefreshShopBuyRequest');
-    assert.equal(Buffer.from(buyReq.encode(buyReq.create({ shop_id: 8, source: 1, index: 1, count: 4 })).finish()).toString('hex'), '0808100118012004');
+    assert.equal(Buffer.from(buyReq.encode(buyReq.create({ shop_id: 8, source: 2, index: 1, count: 4 })).finish()).toString('hex'), '0808100218012004');
 
     const infoReply = root.lookupType('gamepb.shoppb.RefreshShopInfoReply');
     const decoded = infoReply.decode(Buffer.from(REFRESH_INFO_REPLY_HEX, 'hex'));
@@ -81,6 +83,29 @@ test('22:34 抓包：剩余颗数、单价与整格总价对齐游戏内显示',
     assert.deepEqual(shop.goods.map((item) => item.price * item.remaining), [120000, 140000, 140000, 87500]);
     // 购买请求 count 就是颗数：3 颗 → 3×40000=120000（与抓包 cost_item 一致）。
     assert.equal(shop.goods[0].price * 3, 120000);
+});
+
+test('1.18.1.19 抓包：下单 source=2，旧值 1 会被服务端拒为「货架版本不一致」', async () => {
+    await loadProto();
+    captured.length = 0;
+    forcedInfoReply = REFRESH_INFO_REPLY_HEX;
+    // 购买回包：goods{index:1,item_id:20304} + get_item{id:20304,count:4} + cost_item{id:1001,count:4}
+    forcedBuyReply = '0a06080110d09e01120608d09e0110041a0408e9071004';
+    try {
+        const result = await rareShop.buySlot(1, 4);
+        assert.equal(result.itemId, 20304);
+        assert.equal(result.itemCount, 4);
+        const buy = captured.find((item) => item.method === 'RefreshShopBuy');
+        assert.ok(buy, '应发出 RefreshShopBuy 请求');
+        const req = types.RefreshShopBuyRequest.decode(buy.body);
+        assert.equal(Number(req.source), 2, '购买来源必须是 1.18.1.19 抓包的 source=2');
+        assert.equal(Number(req.shop_id), 8);
+        assert.equal(Number(req.index), 1);
+        assert.equal(Number(req.count), 4);
+    } finally {
+        forcedInfoReply = null;
+        forcedBuyReply = null;
+    }
 });
 
 test('稀有购买数量不得超过剩余颗数', async () => {

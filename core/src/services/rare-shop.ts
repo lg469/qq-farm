@@ -6,7 +6,10 @@ export {};
  * - ShopService.RefreshShopInfo({ shop_id: 8 }) 读当前 4 格货架；
  * - IaaService.RequestAd / ReportAd：看广告刷新链路。服务端以广告平台回执判定「已观看」，
  *   纯协议客户端无法真实播放，该入口暂不可用（refreshWithAd 直接返回友好提示）；
- * - ShopService.RefreshShopBuy({ shop_id: 8, source: 1, index, count }) 购买。
+ * - ShopService.RefreshShopBuy({ shop_id: 8, source: 2, index, count }) 购买。
+ *   source 原为 1（2026-12-04 抓包），游戏 1.18.1.19 更新后来源校验变更：
+ *   2026-12-12 抓包（1.18.1.19）成功购买请求为 source=2，
+ *   沿用 source=1 会被服务端拒为「货架版本不一致，需重拉详情」。
  *
  * 所有写操作串行，避免并发请求撞上同一份货架状态。
  */
@@ -19,7 +22,9 @@ const SHOP_SERVICE = 'gamepb.shoppb.ShopService';
 const IAA_SERVICE = 'gamepb.iaapb.IaaService';
 const RARE_SHOP_ID = 8;
 const AD_UNIT_ID = 10002;
-const BUY_SOURCE = 1;
+// 购买来源：游戏 1.18.1.19 起服务端校验该字段，旧值 1 会被拒为「货架版本不一致」。
+// 2026-12-12 抓包（1.18.1.19）成功购买请求为 2，见 core/tests/rare-shop.test.js。
+const BUY_SOURCE = 2;
 
 let operationTail: Promise<void> = Promise.resolve();
 
