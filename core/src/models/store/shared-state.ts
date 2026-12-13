@@ -99,23 +99,6 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         solar_calendar_claim_events: true,
         solar_calendar_claim_seasons: true,
         solar_calendar_answer_quiz: true,
-        // 以薯换福按本项目保守默认：会改状态的自动动作全部关闭，由用户主动开启。
-        yishu_claim_seed: false,
-        yishu_share: false,
-        yishu_auto_sell: false,
-        yishu_claim_commission: false,
-        yishu_sell_fallback_own: false,
-        // 只让本账号好友的铺子参与比价与自动卖薯：面板里其它账号就算分享了，
-        // 也不该悄悄出现在「好友铺子」列表里；需要多小号互卖时再关掉这一项。
-        yishu_friends_only: true,
-        // 单轮最多扫 50 家：面板账号分享的铺子通常不多，但真实好友池可能更大，
-        // 20 家容易把最高价挡在窗口外（参考项目曾出现「有 372 的铺子却卖了 299」）。
-        yishu_scan_friend_limit: 50,
-        // 默认两小时比价一次：cmd 92 逐个查铺子比较重，间隔拉长可以少打网关。
-        yishu_scan_interval_minutes: 120,
-        yishu_sell_min_count: 1,
-        // 默认 14:00 开始卖：这个点好友大多已分享、暴击加成齐全，报价更高；空串 = 不限时段。
-        yishu_sell_after_time: '14:00',
         // 密友自动化默认关闭；开启后也只对用户显式选定的密友放道具。
         close_friend_auto_enabled: false,
         close_friend_auto_interval_minutes: 30,
@@ -128,6 +111,9 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         travel_auto_claim_letter: true,
         travel_auto_claim_settle: true,
         travel_auto_claim_pass: true,
+        // 出行初始道具（见面礼）：幂等领取，默认开
+        travel_auto_claim_initial: true,
+        // 旧字段保留给已有配置；自动出游现在只由 travel_auto_enabled 控制
         travel_auto_start_trip: true,
         travel_auto_buy_food: true,
         travel_auto_buy_allow_gold: true,
@@ -135,6 +121,13 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         travel_auto_buy_allow_diamond: false,
         /** 高加点狗在看守时先收回，出发后让另一条狗接替看护 */
         travel_auto_guard_swap: true,
+        /** 收件箱里的好友赠卡（含重复卡折成的碎片）默认自动收下 */
+        travel_auto_claim_card: true,
+        /** 同游邀请 / 接受默认关：必须先勾白名单，否则等于给全部好友发邀请 */
+        travel_auto_invite: false,
+        travel_auto_accept_invite: false,
+        travel_auto_invite_uids: [],
+        travel_auto_accept_uids: [],
     },
     plantingStrategy: 'max_exp',
     preferredSeedId: 0,
@@ -337,22 +330,6 @@ function normalizeIntervals(intervals: Partial<IntervalConfig> | undefined): Int
     } as IntervalConfig;
 }
 
-/**
- * 以薯换福的布尔开关容错解析。
- * 存档/手写配置里可能是字符串 "false"、"0"、"off"，走通用的 !!value 会被折成 true，
- * 结果「只让好友参与」的开关永远是开的，关不掉。
- */
-function parseYishuSwitch(value: unknown, fallback: boolean): boolean {
-    if (value === undefined || value === null || value === '') return fallback;
-    if (typeof value === 'string') {
-        const text = value.trim().toLowerCase();
-        if (['false', '0', 'off', 'no', 'n', '否', '关闭'].includes(text)) return false;
-        if (['true', '1', 'on', 'yes', 'y', '是', '开启'].includes(text)) return true;
-        return fallback;
-    }
-    return Boolean(value);
-}
-
 /** HH:MM 时间项归一：空串/非法值一律当「不限时段」，不能被 !!v 折成 true。 */
 function normalizeAutomationTime(value: unknown): string {
     const raw = String(value ?? '').trim();
@@ -379,15 +356,16 @@ function normalizeTypedAutomationValue(key: string, value: unknown, fallback: an
     if (key === 'fertilizer_smart_seconds') return Math.max(30, Math.min(3600, Number(value) || 300));
     if (key === 'rare_shop_execute_time') return normalizeAutomationTime(value);
     if (key === 'rare_shop_stagger_minutes') return Math.max(0, Math.min(59, Math.floor(Number(value) || 0)));
-    // 以薯换福的数值/时间项：和上游一样在这里显式夹取，避免保存路径的 `!!value` 把它们折成 true。
-    if (key === 'yishu_scan_friend_limit') return Math.max(1, Math.min(200, Number.parseInt(String(value), 10) || fallback));
-    if (key === 'yishu_scan_interval_minutes') return Math.max(5, Math.min(720, Number.parseInt(String(value), 10) || fallback));
-    if (key === 'yishu_sell_min_count') return Math.max(1, Math.min(10000, Number.parseInt(String(value), 10) || fallback));
-    if (key === 'yishu_sell_after_time') return normalizeAutomationTime(value);
     if (key === 'close_friend_auto_interval_minutes') return Math.max(5, Math.min(1440, Number.parseInt(String(value), 10) || fallback));
     if (key === 'close_friend_auto_gids') {
         return Array.isArray(value)
             ? [...new Set(value.map(gid => String(gid).trim()).filter(gid => /^[1-9]\d*$/.test(gid)))]
+            : [];
+    }
+    // 同游邀请 / 接受白名单同理：数组项显式归一，别被末尾的 `!!value` 折成 true。
+    if (key === 'travel_auto_invite_uids' || key === 'travel_auto_accept_uids') {
+        return Array.isArray(value)
+            ? [...new Set(value.map(uid => String(uid).trim()).filter(uid => /^[1-9]\d{4,19}$/.test(uid)))]
             : [];
     }
     return undefined;
@@ -405,26 +383,6 @@ function cloneAccountConfig(base: Partial<AccountConfig> = DEFAULT_ACCOUNT_CONFI
         }
         if (key === 'ranch_coop_cub_priority' || key === 'ranch_shed_cub_priority') {
             automation[key] = [...(srcAutomation[key] ?? automation[key])];
-            continue;
-        }
-        if (key === 'yishu_friends_only' && srcAutomation[key] !== undefined) {
-            automation[key] = parseYishuSwitch(srcAutomation[key], automation[key]);
-            continue;
-        }
-        if (key === 'yishu_scan_friend_limit' && srcAutomation[key] !== undefined) {
-            automation[key] = Math.max(1, Math.min(200, Number.parseInt(String(srcAutomation[key]), 10) || automation[key]));
-            continue;
-        }
-        if (key === 'yishu_scan_interval_minutes' && srcAutomation[key] !== undefined) {
-            automation[key] = Math.max(5, Math.min(720, Number.parseInt(String(srcAutomation[key]), 10) || automation[key]));
-            continue;
-        }
-        if (key === 'yishu_sell_min_count' && srcAutomation[key] !== undefined) {
-            automation[key] = Math.max(1, Math.min(10000, Number.parseInt(String(srcAutomation[key]), 10) || automation[key]));
-            continue;
-        }
-        if (key === 'yishu_sell_after_time' && srcAutomation[key] !== undefined) {
-            automation[key] = normalizeAutomationTime(srcAutomation[key]);
             continue;
         }
         if (srcAutomation[key] !== undefined) {
@@ -506,16 +464,6 @@ function normalizeAccountConfig(input: unknown, fallback: AccountConfig = accoun
                 (cfg.automation as any)[k] = normalizeRanchSetting(k, v);
             } else if (k === 'fertilizer_smart_seconds') {
                 cfg.automation.fertilizer_smart_seconds = Math.max(30, Math.min(3600, Number(v) || 300));
-            } else if (k === 'yishu_friends_only') {
-                (cfg.automation as any)[k] = parseYishuSwitch(v, cfg.automation.yishu_friends_only);
-            } else if (k === 'yishu_scan_friend_limit') {
-                (cfg.automation as any)[k] = Math.max(1, Math.min(200, Number.parseInt(String(v), 10) || 20));
-            } else if (k === 'yishu_scan_interval_minutes') {
-                (cfg.automation as any)[k] = Math.max(5, Math.min(720, Number.parseInt(String(v), 10) || 120));
-            } else if (k === 'yishu_sell_min_count') {
-                (cfg.automation as any)[k] = Math.max(1, Math.min(10000, Number.parseInt(String(v), 10) || 1));
-            } else if (k === 'yishu_sell_after_time') {
-                (cfg.automation as any)[k] = normalizeAutomationTime(v);
             } else {
                 const typed = normalizeTypedAutomationValue(k, v, (cfg.automation as any)[k]);
                 (cfg.automation as any)[k] = typed === undefined ? !!v : typed;

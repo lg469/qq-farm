@@ -750,20 +750,12 @@ function createYishuHuanfuActivityService(deps: any) {
     }
 
     /**
-     * 「只让好友参与」开关（设置页 yishu_friends_only，默认开）。
-     * 读配置失败时按开处理：宁可少扫几家，也不要把陌生账号偷偷混进好友列表。
+     * 手工页扫铺子固定只列本账号好友（原「只让好友参与」开关随自动任务下线移除）。
+     * 保留这一口径：宁可少扫几家，也不要把陌生账号混进「好友铺子」列表。
+     * 调用方仍可通过 options.friendsOnly 显式覆盖。
      */
     function friendsOnlyEnabled(): boolean {
-        try {
-            const automation = (typeof getAutomationDep === 'function'
-                ? getAutomationDep()
-                // 懒加载，和 getAllFriends 一样避免模块初始化期互相 require。
-                : require('../../models/store').getAutomation()) || {};
-            return automation.yishu_friends_only !== false;
-        }
-        catch {
-            return true;
-        }
+        return true;
     }
 
     /**
@@ -778,7 +770,7 @@ function createYishuHuanfuActivityService(deps: any) {
      * 好友的 share_key 拿不到，所以真正能查能卖的只有「有当天标识的 gid」：
      *   好友 ∩ 当天落盘的分享标识  →  正常比价、可卖
      *   非好友但用户手填/导入过标识  →  保留（那是用户明确指定要卖的铺子）
-     *   非好友且只是面板其它账号自动分享  →  默认丢掉；关掉 yishu_friends_only 后保留
+     *   非好友且只是面板其它账号自动分享  →  默认丢掉（原开关随自动任务下线，固定只认好友）
      *
      * 好友列表读不到时（断线、拉取失败）退回旧行为：只按标识池扫，
      * 并把 friendListError 透给界面，不要让用户以为好友凭空消失了。

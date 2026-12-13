@@ -1714,6 +1714,10 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
   const actionError = ref('')
   const notice = ref('')
   const loadedAccountId = ref('')
+  /** 快照里属于「活动详情」的槽：整份 load 会替换快照，写操作后需按这些键保留详情 */
+  const DETAIL_SNAPSHOT_KEYS = ['yishuHuanfu', 'qixi', 'qingMei', 'charity', 'weather', 'constellation', 'solarTerms'] as const
+  /** 当前打开的活动详情 tab：写操作没回快照时只重读它，不重拉整份活动目录 */
+  const activeDetail = ref<{ accountId: string, gameplayKey: ActivityGameplayKey } | null>(null)
   const serverClockOffset = ref(0)
   const requestVersion = ref(0)
   const pendingLoads = new Map<string, Promise<boolean>>()
@@ -1820,6 +1824,7 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
     const clientStartedAt = Date.now()
     loading.value = true
     error.value = ''
+    activeDetail.value = { accountId: requestedAccountId, gameplayKey }
     try {
       let detail: unknown
       let detailKey: 'season' | 'qixi' | 'qingMei' | 'charity' | 'weather' | null = null
@@ -1980,7 +1985,32 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
         }
       }
       else {
-        await load(requestedAccountId, true)
+        // 这类写操作的接口不回快照。优先只重读当前活动详情；loadDetails 是合并式更新，
+        // 不会把别的 tab 数据清掉，也不必重拉整份 /activities 目录。
+        const detail = activeDetail.value
+        if (detail && detail.accountId === requestedAccountId) {
+          await loadDetails(requestedAccountId, detail.gameplayKey)
+        }
+        else {
+          // 没有详情上下文时（例如从列表直接操作）才退回目录刷新，
+          // 并保留已有详情，避免 applySnapshot 整份替换后页面变空壳。
+          const before = snapshot.value
+          const kept: Record<string, unknown> = {}
+          for (const key of DETAIL_SNAPSHOT_KEYS) {
+            const previous = (before as unknown as Record<string, unknown>)[key]
+            if (previous)
+              kept[key] = previous
+          }
+          await load(requestedAccountId, true)
+          const after = snapshot.value as unknown as Record<string, unknown>
+          const missing = Object.keys(kept).filter(key => !after[key])
+          if (missing.length > 0) {
+            const restored: Record<string, unknown> = { ...after }
+            for (const key of missing)
+              restored[key] = kept[key]
+            snapshot.value = restored as unknown as ActivityCenterSnapshotDto
+          }
+        }
       }
       if (key === 'claimCharityProgress') {
         const claimedTarget = text(resultRecord.target)

@@ -41,20 +41,6 @@ test('好友互动间隔与稀有商店错峰按数字保存，0 不折成 false
     assert.equal(automation.rare_shop_stagger_minutes, 0);
 });
 
-test('以薯换福的数值与时段项在保存路径保持类型', () => {
-    const accountId = 'save-normalization-yishu';
-    const automation = savedAutomation({
-        yishu_scan_friend_limit: 80,
-        yishu_scan_interval_minutes: 60,
-        yishu_sell_min_count: 3,
-        yishu_sell_after_time: '15:30',
-    }, accountId);
-    assert.equal(automation.yishu_scan_friend_limit, 80);
-    assert.equal(automation.yishu_scan_interval_minutes, 60);
-    assert.equal(automation.yishu_sell_min_count, 3);
-    assert.equal(automation.yishu_sell_after_time, '15:30');
-});
-
 test('布尔开关仍按布尔保存，施肥/牧场等原有字段不受影响', () => {
     const accountId = 'save-normalization-plain';
     const automation = savedAutomation({
@@ -74,5 +60,4 @@ test('布尔开关仍按布尔保存，施肥/牧场等原有字段不受影响'
 test('normalizeAutomationValue 两条路径共用同一份归一规则', () => {
     assert.deepEqual(normalizeAutomationValue('close_friend_auto_gids', ['42', 'bad'], []), ['42']);
     assert.equal(normalizeAutomationValue('close_friend_auto_interval_minutes', 9999, 30), 1440);
-    assert.equal(normalizeAutomationValue('yishu_sell_after_time', 'bad-time', '14:00'), '');
 });
