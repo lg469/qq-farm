@@ -51,7 +51,7 @@ test('稀有商店协议与抓包字节一致', async () => {
     const infoReq = root.lookupType('gamepb.shoppb.RefreshShopInfoRequest');
     assert.equal(Buffer.from(infoReq.encode(infoReq.create({ shop_id: 8 })).finish()).toString('hex'), '0808');
     const buyReq = root.lookupType('gamepb.shoppb.RefreshShopBuyRequest');
-    assert.equal(Buffer.from(buyReq.encode(buyReq.create({ shop_id: 8, source: 2, index: 1, count: 4 })).finish()).toString('hex'), '0808100218012004');
+    assert.equal(Buffer.from(buyReq.encode(buyReq.create({ shop_id: 8, source: 1, index: 1, count: 4 })).finish()).toString('hex'), '0808100118012004');
 
     const infoReply = root.lookupType('gamepb.shoppb.RefreshShopInfoReply');
     const decoded = infoReply.decode(Buffer.from(REFRESH_INFO_REPLY_HEX, 'hex'));
@@ -85,7 +85,7 @@ test('22:34 抓包：剩余颗数、单价与整格总价对齐游戏内显示',
     assert.equal(shop.goods[0].price * 3, 120000);
 });
 
-test('1.18.1.19 抓包：下单 source=2，旧值 1 会被服务端拒为「货架版本不一致」', async () => {
+test('1.18.1.20 抓包：下单 source=1，旧值 2 会被服务端拒为「货架版本不一致」', async () => {
     await loadProto();
     captured.length = 0;
     forcedInfoReply = REFRESH_INFO_REPLY_HEX;
@@ -98,7 +98,7 @@ test('1.18.1.19 抓包：下单 source=2，旧值 1 会被服务端拒为「货�
         const buy = captured.find((item) => item.method === 'RefreshShopBuy');
         assert.ok(buy, '应发出 RefreshShopBuy 请求');
         const req = types.RefreshShopBuyRequest.decode(buy.body);
-        assert.equal(Number(req.source), 2, '购买来源必须是 1.18.1.19 抓包的 source=2');
+        assert.equal(Number(req.source), 1, '购买来源必须是 1.18.1.20 抓包的 source=1');
         assert.equal(Number(req.shop_id), 8);
         assert.equal(Number(req.index), 1);
         assert.equal(Number(req.count), 4);
