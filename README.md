@@ -1,13 +1,13 @@
 # QQ 农场多账号挂机 + Web 面板
 
-基于 Node.js 的 QQ 农场自动化工具，提供多账号挂机、农场与好友自动化、独立图鉴与藏品、活动中心、商城、数据分析和 Web 控制面板。当前项目版本为 `20261102`，QQ 与微信游戏协议版本均为 `1.16.1.6_20261028`，两端独立维护版本配置和 TSDK/WASM。
+基于 Node.js 的 QQ 农场自动化工具，提供多账号挂机、农场与好友自动化、独立图鉴与藏品、活动中心、商城、数据分析和 Web 控制面板。当前项目版本为 `20261117`，QQ 与微信游戏协议版本均为 `1.17.1.10_20261117`，两端独立维护版本配置和 TSDK/WASM。
 
 > [!IMPORTANT]
 > 首次启动会创建默认管理员 `admin` / `admin`，Web 面板默认端口为 `3007`。对外部署后请立即修改密码，并避免将未加防护的管理端口直接暴露到公网。
 
 ## 项目截图
-|                                                              |                                                              |
-| ------------------------------------------------------------ | ------------------------------------------------------------ |
+|  |  |
+| --- | --- |
 | ![项目截图 1](https://free.picui.cn/free/2026/08/21/6a87f4e28ce59.jpg) | ![项目截图 2](https://free.picui.cn/free/2026/08/21/6a87f4e2e5557.jpg) |
 | ![项目截图 3](https://free.picui.cn/free/2026/08/21/6a87f4e3780bb.jpg) | ![项目截图 4](https://free.picui.cn/free/2026/08/21/6a87f4e398c30.jpg) |
 | ![项目截图 5](https://free.picui.cn/free/2026/08/21/6a87f4e8bbbce.jpg) | ![项目截图 6](https://free.picui.cn/free/2026/08/21/6a87f4e90d06c.jpg) |
@@ -66,6 +66,8 @@
 - 星砂商店：查看星砂余额和活动商品，执行兑换
 - 节令活动：查看当前节令并领取开放奖励
 - 鹊桥寄情：查看筑桥阶段、领取鹊桥奖励，并向好友赠送鹊羽香囊
+- 以薯换福：领取每日红薯种子、分享铺子、按好友收购价比价出售蜜薯、领取小铺提成并查看收购记录，兑换商店支持填写数量
+- 以薯换福自动任务：每日领种子、分享、自动领取提成，蜜薯成熟后按好友报价从高到低自动售卖（好友收满或停收自动换下一家），比价好友数与间隔可配置
 - 雨落成诗：查看雷雨剩余时间和闪电变异配置，兑换或使用天气瓶，并推进气象研究节点
 - 活动快照请求采用串行和重复请求合并，避免登录或切换账号时占满游戏网关请求队列
 - 青梅酿酒活动已下线，前端不再提供入口；相关协议和实现暂时保留用于兼容
@@ -78,25 +80,27 @@
 - 作物收益分析、策略预览、批量维护作物黑名单
 - 设置页统一管理游戏账号、自动化策略、运行环境、管理员密码和下线提醒
 - 在「系统设置 → 通知设置」中可同时启用多个推送渠道、单独测试各渠道，并设置离线自动清理时间
+- 检测上游新版本：侧栏徽标 + 更新弹窗 + 一键更新（需安装可选的宿主机更新器，见 [docs/updater.md](docs/updater.md)）
+- 「系统设置 → QQ 机器人推送」用 QQ 机器人单聊推送出售、收获、任务、神秘商人等重要动态，带物品图标与好友头像，掉线时可直接在 QQ 里重新登录微信账号
 
 ## 技术栈
 
-| 模块 | 技术                                                         |
-| ---- | ------------------------------------------------------------ |
-| 后端 | Node.js 20、Express 4、Socket.IO 4、TypeScript 5.9           |
+| 模块 | 技术 |
+| --- | --- |
+| 后端 | Node.js 20、Express 4、Socket.IO 4、TypeScript 5.9 |
 | 前端 | Vue 3.5、Naive UI 2、Vue Router 5、Pinia 3、Vite 7、UnoCSS 66 |
-| 工程 | pnpm 10.30.2、ESLint 9、Docker Compose                       |
-| 协议 | WebSocket、Protocol Buffers、TSDK WASM                       |
+| 工程 | pnpm 10.30.2、ESLint 9、Docker Compose |
+| 协议 | WebSocket、Protocol Buffers、TSDK WASM |
 
 ## 快速开始
 
 ### 环境要求
 
-| 运行方式     | 要求                                                    |
-| ------------ | ------------------------------------------------------- |
-| 源码运行     | Node.js 20.19+、pnpm 10+                                |
-| Docker       | Docker 20+、Docker Compose 2+、Node 20.19.6（镜像内置） |
-| 二进制发布版 | 无需安装 Node.js                                        |
+| 运行方式 | 要求 |
+| --- | --- |
+| 源码运行 | Node.js 20.19+、pnpm 10+ |
+| Docker | Docker 20+、Docker Compose 2+、Node 20.19.6（镜像内置） |
+| 二进制发布版 | 无需安装 Node.js |
 
 推荐通过 Corepack 启用项目指定版本的 pnpm：
 
@@ -139,26 +143,56 @@ pnpm dev:core
 git clone https://github.com/liyangpengs/qq-farm-bot.git
 cd qq-farm-bot
 corepack enable
-bash start.sh
+bash ./start.sh
+
+# 内存不足以运行 vite/tsc 的机器：从独立 dist 分支同步构建产物后启动
+# （--prebuilt 等价于 QQ_FARM_PREBUILT=1，内部映射为 `service-control start --skip-build`）
+bash ./start.sh --prebuilt
+
+# 查看状态与日志
 bash status.sh
+
+# 停止服务
+bash ./stop.sh
 ```
 
 首次启动会安装构建依赖并打包前端、后端和会话宿主。默认只显示当前步骤、进度和耗时。需要查看编译器的完整输出时，在命令后加 `--verbose` 或 `-v`。再次启动可复用现有发布包。如果从旧版单进程脚本迁移，请先在旧版本运行一次原有的 `bash stop.sh`，升级后启动服务并登录账号。从这次登录开始，会话由独立宿主管理。
+
+构建产物（`core/dist`、`web/dist`、`core/client.js`、`packages/session-contract/dist`）已被 `.gitignore` 忽略，不提交到源码分支，而是发布在独立的 `dist` 分支（每次全量构建后强推单个 commit，提交信息中的 `source:` 记录对应的源码 `<sha>`）。能构建的机器在提交源码后执行：
+
+```bash
+node tools/publish-dist.cjs            # 全量构建（自动清空旧产物）→ 校验无残留 → 强推 origin/dist
+node tools/publish-dist.cjs --no-push  # 只生成本地 dist 提交，不推送
+```
+
+部署机或低内存机器不需要编译，从 `dist` 分支同步产物即可：
+
+```bash
+node tools/pull-dist.cjs              # 拉取 origin/dist 并覆盖本地产物（不污染 git 跟踪状态）
+bash ./start.sh --prebuilt            # 产物缺失时会自动先同步 dist 分支
+QQ_FARM_PREBUILT=1 bash update.sh     # 预构建模式更新（面板一键更新同样遵循该环境变量）
+```
+
+`--prebuilt` 等价于 `QQ_FARM_PREBUILT=1`，内部映射为 `service-control start/update --skip-build`：该模式不调用任何编译器，只校验 `web/dist/index.html`、`web/dist/version.json`、`core/client.js`、`core/dist/runtime/runtime-engine.js`、`packages/session-contract/dist/index.js` 是否存在；`start` 时缺失会自动从 `dist` 分支恢复，`update` 时始终先同步一次 `dist` 分支再打包。以预构建模式启动后，后端触发面板在线更新也会携带 `--skip-build`，不会运行 tsc/vite。Docker 镜像构建路径不受影响：`.dockerignore` 仍会排除这些产物，容器内照常自行编译。
+
+前端类型检查已与生产构建拆分，需要单独检查时执行 `pnpm typecheck:web`。
 
 源码部署通过 `bash start.sh` 启动后，可以在「设置 → 系统设置 → 版本更新」检查当前分支，选择「仅拉取代码」或「拉取并更新」。只改页面时，只更新网页；只改服务端时，复用当前网页。两者都已是目标版本时直接结束。第一次从旧版升级时会先记录版本信息。构建期间可以继续使用面板。新版就绪后页面会在当前位置刷新，有未保存的设置时会先提示。
 
 「历史版本与回滚」默认开启备份。关闭后，从下次更新起不再新增可回退版本，已有备份仍可回退或手动删除。QQ、微信客户端版本一致且后端支持当前会话宿主时，可以在线回滚。有配对记录的备份会一起恢复前端，旧备份可单独回退后端。批量清理会保留正在使用的版本和旧页面仍需加载的静态资源。
 
-| 操作               | 命令                                                         | 对在线账号的影响                                             |
-| ------------------ | ------------------------------------------------------------ | ------------------------------------------------------------ |
-| 拉取代码并在线更新 | `git pull --ff-only` 后运行 `bash update.sh all`（直接运行 `bash update.sh` 等效） | 先构建候选版本，再替换后端并切换前端。宿主保持连接，后端接回原会话 |
-| 单独更新前端       | `bash update.sh web`                                         | 切换页面入口，并继续提供上一版的静态资源                     |
-| 单独更新后端       | `bash update.sh backend`                                     | 管理面板与业务操作短暂停顿，宿主继续发送心跳                 |
-| 查看会话状态       | `bash status.sh --json`                                      | 可对照更新前后的 `sessionId`、`heartbeatReplies` 和 `backendInstanceId` |
-| 配套回退前后端     | `bash rollback.sh all`                                       | 切换到上一后端及其配套前端，会话宿主继续维持游戏连接         |
-| 回退后端或前端     | `bash rollback.sh backend` 或 `bash rollback.sh web`         | 使用上一版发布包。后端候选启动或接管失败时，也会自动尝试恢复旧版 |
-| 暂停和恢复后端     | `bash stop.sh backend`，然后 `bash start.sh`                 | 已在线的账号由宿主保活，后端启动后继续使用原会话             |
-| 停止全部服务       | `bash stop.sh all`                                           | 关闭游戏连接。下次启动后需重新登录                           |
+在线更新与回退（宿主保持游戏连接，后端可接管原会话）：
+
+| 操作 | 命令 | 对在线账号的影响 |
+| --- | --- | --- |
+| 拉取代码并在线更新 | `git pull --ff-only` 后运行 `bash update.sh all`（直接运行 `bash update.sh` 等效） | 先构建候选版本，再替换后端并切换前端。宿主保持连接，后端接回原会话。预构建模式（`QQ_FARM_PREBUILT=1`）下改为同步 `dist` 分支产物，不编译 |
+| 单独更新前端 | `bash update.sh web` | 切换页面入口，并继续提供上一版的静态资源 |
+| 单独更新后端 | `bash update.sh backend` | 管理面板与业务操作短暂停顿，宿主继续发送心跳 |
+| 查看会话状态 | `bash status.sh --json` | 可对照更新前后的 `sessionId`、`heartbeatReplies` 和 `backendInstanceId` |
+| 配套回退前后端 | `bash rollback.sh all` | 切换到上一后端及其配套前端，会话宿主继续维持游戏连接 |
+| 回退后端或前端 | `bash rollback.sh backend` 或 `bash rollback.sh web` | 使用上一版发布包。后端候选启动或接管失败时，也会自动尝试恢复旧版 |
+| 暂停和恢复后端 | `bash stop.sh backend`，然后 `bash start.sh` | 已在线的账号由宿主保活，后端启动后继续使用原会话 |
+| 停止全部服务 | `bash stop.sh all` | 关闭游戏连接。下次启动后需重新登录 |
 
 直接运行 `bash stop.sh` 只显示用法。`bash stop.sh host` 会关闭会话宿主及所有游戏连接。
 
@@ -207,6 +241,10 @@ NPM_REGISTRY=https://registry.npmmirror.com/
 
 如需显式指定基础镜像或 pnpm 版本，也可以配置 `NODE_IMAGE` 和 `PNPM_VERSION`。修改构建参数或排查旧缓存问题时请执行 `docker compose build --pull --no-cache`，确保重新拉取基础镜像并安装依赖。
 
+### 面板内更新（可选）
+
+`tools/updater` 提供宿主机侧更新器：定时检查上游新提交并推送 Bark 通知，在面板侧栏显示「新版本」徽标，支持在更新弹窗里一键构建、重启、健康检查与失败回滚。安装与配置见 [docs/updater.md](docs/updater.md)。未安装时面板只提示「尚未检测到宿主机更新器」，其余功能不受影响。
+
 ### 二进制发布版
 
 可从 [Releases](https://github.com/liyangpengs/qq-farm-bot/releases) 下载对应平台文件，也可以自行构建：
@@ -234,47 +272,47 @@ chmod +x ./qq-farm-bot
 5. 为账号配置种植、自动化和好友策略，并按需设置实例级下线提醒。
 6. 启动账号，在概览页确认连接状态、农场数据和实时日志。
 
-Code 具有时效性；登录失败时应先重新获取 Code 或重新扫码。QQ 客户端被挤下线后，官方“重新登录”会签发新的 Code；可启动 QQFarmCodeHelper 的标准获取模式并开启自动同步，再点击官方“重新登录”，Helper 会更新匹配账号的 Code 并重新启动远程账号。协议监听模式只落盘抓包，永远不会自动上传 Code。
+Code 具有时效性；登录失败时应先重新获取 Code 或重新扫码。会话已经建立、之后被外侧拆除（`ws_close` 这类 `phase=online` 的掉线）时，主进程会先用原 Code 把该账号重启一次，试一次仍不通才发下线提醒交人工；心跳判死（`heartbeat_timeout`）、握手阶段就被拒（`400`）和被其他终端踢下线不会自动重试，同一个 Code 十分钟内的重试上限是一次。QQ 客户端被挤下线后，官方“重新登录”会签发新的 Code；可启动 QQFarmCodeHelper 的标准获取模式并开启自动同步，再点击官方“重新登录”，Helper 会更新匹配账号的 Code 并重新启动远程账号。协议监听模式只落盘抓包，永远不会自动上传 Code。
 
-QQ 扫码登录依赖外部 [qq-miniapp-auth](https://github.com/liyangpengs/qq-miniapp-auth) 服务。登录设置中的 NapCat 接口地址需填写该服务的可访问地址，NapCat 接口签名需与其 `API_SIGNING_SECRET` 配置一致；两者会保存在本机数据目录中，由后端调用外部服务时读取。QQ 扫码登录默认关闭，开启前必须同时配置接口地址和签名。
+QQ 扫码登录依赖外部 [qq-miniapp-auth](https://github.com/liyangpengs/qq-miniapp-auth) 服务，默认开启。用 compose 部署时在 `.env` 里设 `COMPOSE_PROFILES=napcat` 与 `NAPCAT_LOGIN_ENABLED=true`，napcat 服务会一起起来，取码地址由 `NAPCAT_WEBUI_URL` / `NAPCAT_OPENAUTH_URL` 提供，面板里的 NapCat 接口地址和签名可以不填；不用 compose 自带 NapCat 时，才需要在登录设置里同时填写接口地址与签名（签名需与对端 `API_SIGNING_SECRET` 一致），否则保存登录设置会被拒绝。两者保存在本机数据目录中，由后端调用外部服务时读取。
 
 ## 配置说明
 
 ### 环境变量
 
-| 变量         | 默认值          | 适用范围       | 说明                                          |
-| ------------ | --------------- | -------------- | --------------------------------------------- |
-| `ADMIN_PORT` | `3007`          | 源码、二进制   | Web 面板监听端口；Compose 容器内固定为 `3007` |
-| `PORT`       | `3007`          | Docker Compose | 宿主机映射端口，从根目录 `.env` 读取          |
-| `TZ`         | `Asia/Shanghai` | Docker Compose | 容器时区                                      |
-| `NODE_ENV`   | `production`    | Docker         | Compose 当前固定为生产环境                    |
-| `LOG_LEVEL`  | `info`          | 后端           | 服务端日志级别                                |
+| 变量 | 默认值 | 适用范围 | 说明 |
+| --- | --- | --- | --- |
+| `ADMIN_PORT` | `3007` | 源码、二进制 | Web 面板监听端口；Compose 容器内固定为 `3007` |
+| `PORT` | `3007` | Docker Compose | 宿主机映射端口，从根目录 `.env` 读取 |
+| `TZ` | `Asia/Shanghai` | Docker Compose | 容器时区 |
+| `NODE_ENV` | `production` | Docker | Compose 当前固定为生产环境 |
+| `LOG_LEVEL` | `info` | 后端 | 服务端日志级别 |
 
 管理员账号不通过环境变量初始化。首次运行会自动创建 `admin` / `admin`，之后的管理员凭据保存在数据目录的 `admin.json` 中。项目不提供注册或新增管理员功能。
 
 ### 种植策略
 
-| 策略值            | 面板名称            | 行为                                   |
-| ----------------- | ------------------- | -------------------------------------- |
-| `preferred`       | 优先种植种子        | 优先使用指定种子，不可用时自动回退     |
-| `level`           | 最高等级作物        | 优先选择当前可种植的高等级作物         |
-| `max_exp`         | 最大经验/时         | 按单位时间经验选择，默认策略           |
-| `max_fert_exp`    | 最大普通肥经验/时   | 按普通肥条件下的单位时间经验选择       |
-| `max_profit`      | 最大净利润/时       | 按单位时间净利润选择                   |
-| `max_fert_profit` | 最大普通肥净利润/时 | 按普通肥条件下的单位时间净利润选择     |
-| `bag_priority`    | 背包种子优先        | 先按优先级消耗背包种子，再使用回退策略 |
+| 策略值 | 面板名称 | 行为 |
+| --- | --- | --- |
+| `preferred` | 优先种植种子 | 优先使用指定种子，不可用时自动回退 |
+| `level` | 最高等级作物 | 优先选择当前可种植的高等级作物 |
+| `max_exp` | 最大经验/时 | 按单位时间经验选择，默认策略 |
+| `max_fert_exp` | 最大普通肥经验/时 | 按普通肥条件下的单位时间经验选择 |
+| `max_profit` | 最大净利润/时 | 按单位时间净利润选择 |
+| `max_fert_profit` | 最大普通肥净利润/时 | 按普通肥条件下的单位时间净利润选择 |
+| `bag_priority` | 背包种子优先 | 先按优先级消耗背包种子，再使用回退策略 |
 
 ### 施肥模式
 
-| 模式值          | 面板名称                    | 行为                                     |
-| --------------- | --------------------------- | ---------------------------------------- |
-| `none`          | 不施肥                      | 新账号默认值，关闭自动施肥               |
-| `smart`         | 智能施肥（普通 + 有机催熟） | 常规使用普通肥，有机肥只在临近成熟时使用 |
-| `both`          | 普通 + 有机                 | 同时使用普通肥和有机肥                   |
-| `normal`        | 仅普通化肥                  | 只使用普通化肥                           |
-| `organic`       | 仅有机化肥                  | 只使用有机化肥                           |
-| `normal_ripen`  | 仅普通化肥催熟              | 只在临近成熟时用普通肥，播种后不提前施肥 |
-| `organic_ripen` | 仅有机化肥催熟              | 只在临近成熟时用有机肥，播种后不提前施肥 |
+| 模式值 | 面板名称 | 行为 |
+| --- | --- | --- |
+| `none` | 不施肥 | 新账号默认值，关闭自动施肥 |
+| `smart` | 智能施肥（普通 + 有机催熟） | 常规使用普通肥，有机肥只在临近成熟时使用 |
+| `both` | 普通 + 有机 | 同时使用普通肥和有机肥 |
+| `normal` | 仅普通化肥 | 只使用普通化肥 |
+| `organic` | 仅有机化肥 | 只使用有机化肥 |
+| `normal_ripen` | 仅普通化肥催熟 | 只在临近成熟时用普通肥，播种后不提前施肥 |
+| `organic_ripen` | 仅有机化肥催熟 | 只在临近成熟时用有机肥，播种后不提前施肥 |
 
 已保存的施肥策略和催熟秒数保持不变。催熟策略共用土地范围和成熟时间阈值（默认 300 秒）。两个「仅催熟」策略每季独立判断，不受「多季补肥」开关影响；每次巡田最多发一条批量施肥请求。巡田施肥成功后复查一次土地，已经成熟的作物当轮收获，未成熟的留给下次巡田。手动施肥不受自动施肥策略限制。
 
@@ -282,26 +320,26 @@ QQ 扫码登录依赖外部 [qq-miniapp-auth](https://github.com/liyangpengs/qq-
 
 图鉴使用 `core/src/gameConfig/Illustrated.json` 和 `core/src/gameConfig/BuffCfg.json` 两份游戏配置：
 
-| 配置               | 字段               | 说明                                                 |
-| ------------------ | ------------------ | ---------------------------------------------------- |
-| `Illustrated.json` | `param`            | 与图鉴协议返回的果实 ID 对应                         |
-| `Illustrated.json` | `type`             | 果实分类，包括普通果实、黄金果实、活动果实和装扮果实 |
-| `Illustrated.json` | `illustrated_type` | 区分普通图鉴和超变图鉴                               |
-| `Illustrated.json` | `sort`             | 图鉴中的展示顺序                                     |
-| `BuffCfg.json`     | `source_type`      | 超变图鉴只展示 `超变升级`，隐藏 `活动加成`           |
-| `BuffCfg.json`     | `source_param`     | 触发该属性加成的图鉴等级                             |
-| `BuffCfg.json`     | `attr_id`          | 属性加成名称                                         |
-| `BuffCfg.json`     | `attr_value`       | 大于 `10` 时为触发概率，小于 `10` 时为数量           |
+| 配置 | 字段 | 说明 |
+| --- | --- | --- |
+| `Illustrated.json` | `param` | 与图鉴协议返回的果实 ID 对应 |
+| `Illustrated.json` | `type` | 果实分类，包括普通果实、黄金果实、活动果实和装扮果实 |
+| `Illustrated.json` | `illustrated_type` | 区分普通图鉴和超变图鉴 |
+| `Illustrated.json` | `sort` | 图鉴中的展示顺序 |
+| `BuffCfg.json` | `source_type` | 超变图鉴只展示 `超变升级`，隐藏 `活动加成` |
+| `BuffCfg.json` | `source_param` | 触发该属性加成的图鉴等级 |
+| `BuffCfg.json` | `attr_id` | 属性加成名称 |
+| `BuffCfg.json` | `attr_value` | 大于 `10` 时为触发概率，小于 `10` 时为数量 |
 
 概率值按千分值转换为百分比展示，例如 `100` 显示为 `10%`、`500` 显示为 `50%`；数量值直接展示，例如 `2` 显示为 `数量 +2`。当前加成会按属性名称取当前等级已生效的最新配置。
 
 ## 数据与备份
 
-| 运行方式   | 数据位置                                       |
-| ---------- | ---------------------------------------------- |
-| 源码运行   | `core/data/`                                   |
-| 二进制运行 | 可执行文件同级的 `data/`                       |
-| Docker     | `/app/core/data`，映射到 `qq-farm-data` 命名卷 |
+| 运行方式 | 数据位置 |
+| --- | --- |
+| 源码运行 | `core/data/` |
+| 二进制运行 | 可执行文件同级的 `data/` |
+| Docker | `/app/core/data`，映射到 `qq-farm-data` 命名卷 |
 
 管理员凭据、游戏账号、配置、活动状态和日志都属于运行数据。升级、迁移或重新部署前，建议先停止服务并备份整个数据目录或 Docker 命名卷，而不是只复制单个 JSON 文件。
 
@@ -337,21 +375,23 @@ qq-farm-bot/
 
 ## 开发命令
 
-| 命令                           | 说明                                           |
-| ------------------------------ | ---------------------------------------------- |
-| `pnpm dev`                     | 构建前端并启动后端开发服务                     |
-| `pnpm dev:web`                 | 启动 Vite 前端开发服务                         |
-| `pnpm dev:core`                | 使用 `tsx` 启动后端                            |
-| `pnpm lint`                    | 检查并自动修复前后端代码风格                   |
-| `pnpm -C core typecheck`       | 执行后端 TypeScript 类型检查                   |
-| `pnpm typecheck:web`           | 执行前端 TypeScript 类型检查（不参与生产启动） |
-| `pnpm build:web`               | 构建 Web 面板到 `web/dist/`                    |
-| `pnpm -C web build:compressed` | 构建 Web 并额外生成预压缩 `.gz` 文件           |
-| `pnpm -C web build:analyze`    | 构建 Web 并生成 bundle 分析报告                |
-| `pnpm build:core`              | 编译后端 TypeScript                            |
-| `pnpm build`                   | 构建前端和后端，复用本机已编译的文件           |
-| `pnpm package:release`         | 构建四个平台的独立二进制文件                   |
-| `pnpm -C core test`            | 编译 Core 并运行抓包协议、活动和请求并发测试   |
+| 命令 | 说明 |
+| --- | --- |
+| `pnpm dev` | 构建前端并启动后端开发服务 |
+| `pnpm dev:web` | 启动 Vite 前端开发服务 |
+| `pnpm dev:core` | 使用 `tsx` 启动后端 |
+| `pnpm lint` | 检查并自动修复前后端代码风格 |
+| `pnpm -C core typecheck` | 执行后端 TypeScript 类型检查 |
+| `pnpm typecheck:web` | 执行前端 TypeScript 类型检查（不参与生产启动） |
+| `pnpm build:web` | 构建 Web 面板到 `web/dist/` |
+| `pnpm -C web build:compressed` | 构建 Web 并额外生成预压缩 `.gz` 文件 |
+| `pnpm -C web build:analyze` | 构建 Web 并生成 bundle 分析报告 |
+| `pnpm build:core` | 编译后端 TypeScript |
+| `pnpm build` | 构建前端和后端，复用本机已编译的文件 |
+| `node tools/publish-dist.cjs` | 全量构建并发布产物到独立 `dist` 分支（要求源码工作区干净） |
+| `node tools/pull-dist.cjs` | 从 `dist` 分支同步构建产物到本地工作区（低内存/部署机用） |
+| `pnpm package:release` | 构建四个平台的独立二进制文件 |
+| `pnpm -C core test` | 编译 Core 并运行抓包协议、活动和请求并发测试 |
 
 ### 清理构建产物
 
@@ -385,20 +425,25 @@ pnpm -C core exec tsx ../tools/audit-capture-compatibility.js <capture-dir>
 专题说明统一收录在 [`docs/`](docs/README.md)：
 
 - [版本更新 SOP](docs/version-update-sop.md)
+- [新活动自研手册](docs/new-activity-playbook.md)
 - [工具脚本](docs/tools.md)
 - [网络并发模型](docs/network-concurrency.md)
 - [TSDK Node.js 运行约定](docs/tsdk-runtime.md)
 - [配置存储、迁移与缓存](docs/config-storage.md)
 - [2026-10-22 游戏版本与资源对齐](docs/game-update-20261022.md)
+- [图鉴、变异宝典与藏品](docs/collections-20261101.md)
 - [雨落成诗活动协议与实现](docs/weather-activity.md)
+- [以薯换福命令号、状态槽与自动任务](docs/yishuhuanfu-20261125.md)
 - [口令码兑换协议与实现](docs/giftcode-20261201.md)
 - [神秘商人、游戏商城与购买协议](docs/shop-protocols.md)
 - [好友宠物缓存与每日同步](docs/friend-pet-cache.md)
 - [个人页宠物协议](docs/pet-protocols.md)
+- [QQ 机器人单聊推送](docs/qq-bot-push.md)
 
+## 免责声明
+
+本项目仅供学习与研究用途。使用本工具可能违反游戏服务条款，由此产生的一切后果由使用者自行承担。
 
 <div align="center">
   <p>如果觉得项目有用，欢迎点一个 Star。</p>
 </div>
-
-- [图鉴、变异宝典与藏品](docs/collections-20261101.md)
