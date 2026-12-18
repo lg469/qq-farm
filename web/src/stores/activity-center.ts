@@ -2022,6 +2022,23 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
           }
         }
       }
+      if (key === 'claimQingMeiSeed' && snapshot.value.qingMei) {
+        // 服务端提示“已经领取”（1034014）同样视为今日已领取，避免按钮一直停留在可领取。
+        const qingMei = snapshot.value.qingMei
+        snapshot.value = {
+          ...snapshot.value,
+          qingMei: {
+            ...qingMei,
+            dailySeed: qingMei.dailySeed
+              ? { ...qingMei.dailySeed, claimed: true }
+              : { claimed: true, grantId: '', reward: { id: '', name: '', count: '', image: '', rarity: null } },
+            actions: {
+              ...qingMei.actions,
+              claimSeed: { enabled: false, available: false, availabilityKnown: true, count: null },
+            },
+          },
+        }
+      }
       if (key === 'claimCharityProgress') {
         const claimedTarget = text(resultRecord.target)
         const currentCharity = snapshot.value.charity

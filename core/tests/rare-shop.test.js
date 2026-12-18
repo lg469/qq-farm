@@ -85,26 +85,30 @@ test('22:34 抓包：剩余颗数、单价与整格总价对齐游戏内显示',
     assert.equal(shop.goods[0].price * 3, 120000);
 });
 
-test('1.18.1.20 抓包：下单 source=1，旧值 2 会被服务端拒为「货架版本不一致」', async () => {
+test('12-18 抓包：广告刷新后的货架 status=2，购买请求 source 必须跟随货架状态', async () => {
+    const root = await loadProtoRoot();
+    const infoReply = root.lookupType('gamepb.shoppb.RefreshShopInfoReply');
+    // 2026-12-18 微信抓包：看广告推送 RefreshShopRefreshedNotify(source=2) 后
+    // RefreshShopInfoReply.status=2，官方购买请求 RefreshShopBuy(source=2)。
+    const adRefreshedHex = '0802' + REFRESH_INFO_REPLY_HEX.slice(4);
+    const shop = rareShop.decodeShop(infoReply.decode(Buffer.from(adRefreshedHex, 'hex')));
+    assert.equal(shop.status, 2);
+    assert.equal(rareShop.resolveBuySource(shop), 2);
+    assert.equal(rareShop.resolveBuySource(rareShop.decodeShop(infoReply.decode(Buffer.from(REFRESH_INFO_REPLY_HEX, 'hex')))), 1);
+
     await loadProto();
     captured.length = 0;
-    forcedInfoReply = REFRESH_INFO_REPLY_HEX;
-    // 购买回包：goods{index:1,item_id:20304} + get_item{id:20304,count:4} + cost_item{id:1001,count:4}
-    forcedBuyReply = '0a06080110d09e01120608d09e0110041a0408e9071004';
+    forcedInfoReply = adRefreshedHex;
     try {
-        const result = await rareShop.buySlot(1, 4);
-        assert.equal(result.itemId, 20304);
-        assert.equal(result.itemCount, 4);
-        const buy = captured.find((item) => item.method === 'RefreshShopBuy');
-        assert.ok(buy, '应发出 RefreshShopBuy 请求');
-        const req = types.RefreshShopBuyRequest.decode(buy.body);
-        assert.equal(Number(req.source), 1, '购买来源必须是 1.18.1.20 抓包的 source=1');
-        assert.equal(Number(req.shop_id), 8);
-        assert.equal(Number(req.index), 1);
-        assert.equal(Number(req.count), 4);
+        await assert.rejects(() => rareShop.buySlot(1, 1), /购买结果与货架不符|已售罄/);
+        const buy = captured.find(item => item.method === 'RefreshShopBuy');
+        assert.ok(buy, '应发出购买请求');
+        const request = root.lookupType('gamepb.shoppb.RefreshShopBuyRequest').decode(buy.body);
+        assert.equal(Number(request.source), 2, '广告刷新货架必须带 source=2');
+        assert.equal(Number(request.index), 1);
+        assert.equal(Number(request.count), 1);
     } finally {
         forcedInfoReply = null;
-        forcedBuyReply = null;
     }
 });
 

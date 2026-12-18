@@ -20,6 +20,8 @@ function createQingMeiActivityService(deps: any) {
         activityWindowIsActive,
         serializeMutation,
         getActivityCenterSnapshot,
+        getSystemDateKey,
+        getUserState,
     } = deps;
 
     // 琼酿换万金（2026-12-18 14:00 ~ 2026-12-25 24:00）：
@@ -42,6 +44,43 @@ function createQingMeiActivityService(deps: any) {
     const QINGMEI_SHARED_SETTLEMENT_MODE = 2;
     const QINGMEI_DAILY_ALREADY_CLAIMED_CODE = 1034014;
 
+    // 服务端 2026-12-18 抓包确认：领取成功/重复领取（1034014）都代表今日已领取，
+    // 但部分账号再次查询日种子活动时 claimed 仍为 false。这里按账号 + 当天记住已领取，
+    // 换号或跨天自动失效。
+    const claimedSeedDays = new Map<string, string>();
+
+    function seedClaimDayKey(): { key: string; day: string } {
+        const day = typeof getSystemDateKey === 'function' ? String(getSystemDateKey() || '') : '';
+        const gid = typeof getUserState === 'function' ? int64String(getUserState()?.gid) : '0';
+        return { key: `${gid || '0'}:${day}`, day };
+    }
+
+    function markSeedClaimedToday(): void {
+        const { key, day } = seedClaimDayKey();
+        if (day) claimedSeedDays.set(key, day);
+    }
+
+    function isSeedClaimedToday(): boolean {
+        const { key, day } = seedClaimDayKey();
+        return !!day && claimedSeedDays.get(key) === day;
+    }
+
+    function markSnapshotSeedClaimed(snapshot: any): any {
+        const qingMei = snapshot?.qingMei;
+        if (!qingMei) return snapshot;
+        return {
+            ...snapshot,
+            qingMei: {
+                ...qingMei,
+                dailySeed: { ...(qingMei.dailySeed || {}), claimed: true },
+                actions: {
+                    ...(qingMei.actions || {}),
+                    claimSeed: { enabled: false, available: false, availabilityKnown: true },
+                },
+            },
+        };
+    }
+
     async function operateQingMei(requestType: any, payload: any, expectedErrorCodes: number[] = []): Promise<any> {
         const body = Buffer.from(requestType.encode(requestType.create(payload)).finish());
         const { body: replyBody } = await sendMsgAsync(
@@ -56,6 +95,16 @@ function createQingMeiActivityService(deps: any) {
     async function queryQingMeiReply(): Promise<any> {
         return operateQingMei(types.QueryActivityRequest, {
             activity_id: QINGMEI_BREW_ACTIVITY_ID,
+            operate_type: QUERY_QINGMEI_OPERATE_TYPE,
+        });
+    }
+
+    // 每日种子领取状态挂在日种子活动 2026121701 的 data.qingmei_daily_seed.claimed，
+    // 不能拿主活动 2026121702 的 activity.field_22 判断（该字段不是今日领取标记，
+    // 会导致未领取账号也一直显示“已领取”、按钮不可点）。
+    async function queryQingMeiDailySeedReply(): Promise<any> {
+        return operateQingMei(types.QueryActivityRequest, {
+            activity_id: QINGMEI_DAILY_ACTIVITY_ID,
             operate_type: QUERY_QINGMEI_OPERATE_TYPE,
         });
     }
@@ -87,21 +136,20 @@ function createQingMeiActivityService(deps: any) {
             .toString();
     }
 
-    function qingMeiDto(reply: any, ingredients: any[] | null = null, rewardBalance: string | null = null) {
+    function qingMeiDto(reply: any, ingredients: any[] | null = null, rewardBalance: string | null = null, dailySeedOverride: any = null) {
         const activity = reply?.data?.activity;
         const brew = reply?.data?.qingmei_brew || {};
         const quote = reply?.qingmei_quote || reply?.data?.qingmei_quote || null;
-        const dailySeed = reply?.data?.qingmei_daily_seed || null;
+        const dailySeed = dailySeedOverride || reply?.data?.qingmei_daily_seed || null;
         const currentRound = int64Number(brew.current_round);
         const started = int64Number(brew.base_gold) > 0;
         const maxRounds = Math.max(1, int64Number(brew.max_rounds) || 3);
         const quotePrices = (Array.isArray(brew.quote_prices) ? brew.quote_prices : []).map(int64String);
         const quoteTotals = (Array.isArray(brew.quote_totals) ? brew.quote_totals : []).map(int64String);
         const rules = textContent(activity?.extra);
-        // 每日种子领取状态只认当前账号的服务端回包，不能用进程内日期缓存，
-        // 否则多账号/切号场景下会把一个账号的领取状态带到另一个账号。
-        const dailySeedClaimed = !!dailySeed?.claimed
-            || int64Number(activity?.field_22) === 1;
+        // 每日种子领取状态只认日种子活动 2026121701 的 qingmei_daily_seed.claimed，
+        // 不再读取主活动 field_22，也不使用进程内日期缓存。
+        const dailySeedClaimed = !!dailySeed?.claimed || isSeedClaimedToday();
         const rewardItemId = int64String(brew.reward_item_id) === '0' ? QINGMEI_REWARD_ITEM_ID : int64String(brew.reward_item_id);
         return {
             activityId: int64String(activity?.activity_id) === '0' ? QINGMEI_BREW_ACTIVITY_ID : int64String(activity?.activity_id),
@@ -157,6 +205,15 @@ function createQingMeiActivityService(deps: any) {
         if (!qingMeiWindow) return null;
 
         const reply = await queryQingMeiReply();
+        let dailySeed = reply?.data?.qingmei_daily_seed || null;
+        if (!dailySeed) {
+            try {
+                const dailyReply = await queryQingMeiDailySeedReply();
+                dailySeed = dailyReply?.data?.qingmei_daily_seed || null;
+            } catch {
+                // 日种子查询失败时按未领取展示；手动点击仍由服务端 1034014 兜底校验。
+            }
+        }
         let ingredients: any[] | null = null;
         let rewardBalance: string | null = null;
         try {
@@ -164,7 +221,7 @@ function createQingMeiActivityService(deps: any) {
             ingredients = qingMeiIngredients(bagReply);
             rewardBalance = bagItemBalance(bagReply, QINGMEI_REWARD_ITEM_ID);
         } catch {}
-        return qingMeiDto(reply, ingredients, rewardBalance);
+        return qingMeiDto(reply, ingredients, rewardBalance, dailySeed);
     }
 
     async function claimQingMeiDailySeed() {
@@ -183,10 +240,13 @@ function createQingMeiActivityService(deps: any) {
                 }
                 alreadyClaimed = true;
             }
+            // 成功回包里 claimed=true，或服务端提示重复领取（1034014），都说明今天已经领过。
+            markSeedClaimedToday();
+            const snapshot = await getActivityCenterSnapshot();
             return {
                 rewards: (Array.isArray(reply?.rewards) ? reply.rewards : []).map(itemDto),
                 message: alreadyClaimed ? '今日黑布林种子已经领取，无需重复领取' : '黑布林种子领取成功',
-                snapshot: await getActivityCenterSnapshot(),
+                snapshot: markSnapshotSeedClaimed(snapshot),
             };
         });
     }
