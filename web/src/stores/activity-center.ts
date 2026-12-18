@@ -424,9 +424,10 @@ export interface QingMeiActivityDto {
   ingredients: QingMeiIngredientDto[]
   balance: string | null
   balanceKnown: boolean
+  rewardBalance: string | null
+  rewardBalanceKnown: boolean
   baseGold: string
   basePrice: string
-  guaranteedPrice: string
   currentRound: number
   started: boolean
   maxRounds: number
@@ -1054,8 +1055,8 @@ function normalizeQingMei(value: unknown): QingMeiActivityDto | null {
   return {
     activityId: text(raw.activityId, raw.activity_id),
     dailyActivityId: text(raw.dailyActivityId, raw.daily_activity_id),
-    name: text(raw.name, '青酿换万金'),
-    title: text(raw.title, raw.name, '青酿换万金'),
+    name: text(raw.name, '琼酿换万金'),
+    title: text(raw.title, raw.name, '琼酿换万金'),
     startTime: toMilliseconds(first(raw.startTime, raw.start_time)),
     endTime: toMilliseconds(first(raw.endTime, raw.end_time)),
     rules: normalizeRules(raw.rules),
@@ -1078,9 +1079,10 @@ function normalizeQingMei(value: unknown): QingMeiActivityDto | null {
     }),
     balance: raw.balance === null || raw.balance === undefined ? null : text(raw.balance),
     balanceKnown: bool(raw.balanceKnown),
+    rewardBalance: raw.rewardBalance === null || raw.rewardBalance === undefined ? null : text(raw.rewardBalance),
+    rewardBalanceKnown: bool(raw.rewardBalanceKnown),
     baseGold: text(raw.baseGold),
     basePrice: text(raw.basePrice),
-    guaranteedPrice: text(raw.guaranteedPrice),
     currentRound: finiteNumber(raw.currentRound) || 0,
     started: bool(raw.started),
     maxRounds: finiteNumber(raw.maxRounds) || 3,

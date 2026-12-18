@@ -941,6 +941,8 @@ const localAutomationSettings = ref({
     solar_calendar_claim_events: true,
     solar_calendar_claim_seasons: true,
     solar_calendar_answer_quiz: true,
+    qingmei_auto_claim_seed: true,
+    qingmei_auto_brew_sell: true,
   },
   fertilizerBuyOrganicCount: 10,
   fertilizerBuyOrganicThresholdHours: 10,
@@ -1003,6 +1005,8 @@ function syncLocalAutomationSettings() {
         solar_calendar_claim_events: true,
         solar_calendar_claim_seasons: true,
         solar_calendar_answer_quiz: true,
+        qingmei_auto_claim_seed: true,
+        qingmei_auto_brew_sell: true,
       }
     }
     else {
@@ -1041,6 +1045,8 @@ function syncLocalAutomationSettings() {
         solar_calendar_claim_events: true,
         solar_calendar_claim_seasons: true,
         solar_calendar_answer_quiz: true,
+        qingmei_auto_claim_seed: true,
+        qingmei_auto_brew_sell: true,
       }
       localAutomationSettings.value.automation = {
         ...defaults,
