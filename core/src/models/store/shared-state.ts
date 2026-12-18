@@ -127,6 +127,13 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         travel_auto_claim_book_progress: true,
         /** 文创藏品收集到后自动激活（0→1 星，只激活不额外升星） */
         travel_auto_activate_collection: true,
+        /** 藏品评分达标后自动领取档位奖励（一次打包领所有达标档） */
+        travel_auto_claim_collection_score: true,
+        /** 看护剩余不足目标天数时自动补狗粮；30 分钟检查一次 */
+        pet_auto_feed: true,
+        pet_auto_feed_target_days: 3,
+        /** 允许用点券买狗粮：默认关，只花金币；钻石永不自动花 */
+        pet_auto_feed_use_coupon: false,
         /** 同游邀请 / 接受默认关：必须先勾白名单，否则等于给全部好友发邀请 */
         travel_auto_invite: false,
         travel_auto_accept_invite: false,
@@ -358,6 +365,8 @@ function normalizeTypedAutomationValue(key: string, value: unknown, fallback: an
     if (key === 'fertilizer_land_types') return normalizeFertilizerLandTypes(value, fallback);
     if (key.startsWith('ranch_')) return normalizeRanchSetting(key, value);
     if (key === 'fertilizer_smart_seconds') return Math.max(30, Math.min(3600, Number(value) || 300));
+    // 看护目标天数是数字项：不归一就会被 `!!value` 折成 true（等于 1 天）。
+    if (key === 'pet_auto_feed_target_days') return Math.max(1, Math.min(30, Math.floor(Number(value)) || 3));
     if (key === 'rare_shop_execute_time') return normalizeAutomationTime(value);
     if (key === 'rare_shop_stagger_minutes') return Math.max(0, Math.min(59, Math.floor(Number(value) || 0)));
     if (key === 'close_friend_auto_interval_minutes') return Math.max(5, Math.min(1440, Number.parseInt(String(value), 10) || fallback));

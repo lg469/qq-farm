@@ -123,10 +123,14 @@ const rounds = computed(() => {
 }
 
 .pen--ripe {
+  border-color: var(--ui-primary);
+
   border-color: color-mix(in srgb, var(--ui-primary) 55%, var(--pen-line));
 }
 
 .pen--blocked {
+  border-color: var(--ui-warning);
+
   border-color: color-mix(in srgb, var(--ui-warning) 60%, var(--pen-line));
 }
 
@@ -179,6 +183,8 @@ const rounds = computed(() => {
 }
 
 .pen__placeholder {
+  color: var(--pen-ink);
+
   color: color-mix(in srgb, var(--pen-ink) 40%, transparent);
   font-size: 26px;
 }
@@ -262,6 +268,8 @@ const rounds = computed(() => {
 .pen__rounds i {
   flex: 1;
   border-radius: 999px;
+  background: var(--ui-surface-soft);
+
   background: color-mix(in srgb, var(--pen-ink) 14%, transparent);
 }
 
@@ -279,6 +287,8 @@ const rounds = computed(() => {
   justify-content: center;
   margin-top: 8px;
   padding-top: 6px;
+  border-top: 1px dashed var(--ui-surface-soft);
+
   border-top: 1px dashed color-mix(in srgb, var(--pen-ink) 22%, transparent);
 }
 
@@ -294,7 +304,11 @@ const rounds = computed(() => {
 
 .dark .pen {
   --pen-tint: #c9a867;
+  border-color: var(--ui-surface-soft);
+
   border-color: color-mix(in srgb, var(--pen-tint) 28%, transparent);
+  background: linear-gradient(180deg, rgb(29, 34, 40) 0%, #1a1f25 70%);
+
   background: linear-gradient(180deg, color-mix(in srgb, var(--pen-tint) 12%, #1d2228) 0%, #1a1f25 70%);
   box-shadow: none;
 }
@@ -304,15 +318,21 @@ const rounds = computed(() => {
 }
 
 .dark .pen--ripe {
+  border-color: var(--ui-primary);
+
   border-color: color-mix(in srgb, var(--ui-primary) 55%, transparent);
 }
 
 .dark .pen--blocked {
+  border-color: var(--ui-warning);
+
   border-color: color-mix(in srgb, var(--ui-warning) 55%, transparent);
 }
 
 .dark .pen__chip {
   color: var(--pen-tint);
+  background: var(--ui-surface-soft);
+
   background: color-mix(in srgb, var(--pen-tint) 15%, transparent);
 }
 
