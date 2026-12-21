@@ -2,7 +2,7 @@
 import { NButton } from 'naive-ui/es/button'
 import { storeToRefs } from 'pinia'
 import { computed } from 'vue'
-import { useRanchActions, useRanchLoader } from '@/components/ranch/ranch-shared'
+import { formatDuration, useRanchActions, useRanchClock, useRanchLoader } from '@/components/ranch/ranch-shared'
 import RanchGate from '@/components/ranch/RanchGate.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import { useRanchStore } from '@/stores/ranch'
@@ -10,11 +10,20 @@ import { useRanchStore } from '@/stores/ranch'
 const { state, loading } = storeToRefs(useRanchStore())
 const { refresh } = useRanchLoader('decor')
 const { disabled, request } = useRanchActions()
+const { remainingSeconds } = useRanchClock()
 
 const decor = computed<any>(() => state.value?.decor || null)
 const placed = computed<any[]>(() => decor.value?.placed || [])
 const available = computed<any[]>(() => decor.value?.available || [])
 const full = computed(() => !!decor.value && decor.value.placedCount >= decor.value.limit)
+const pendingGifts = computed(() => Number(decor.value?.pendingGifts) || 0)
+
+function nextDropText(entry: any) {
+  if (!entry?.nextDropAtMs)
+    return ''
+  const seconds = remainingSeconds(entry.nextDropAtMs)
+  return seconds > 0 ? `${formatDuration(seconds)}后掉落` : '即将掉落'
+}
 
 function formatPercent(value: number) {
   const percent = Number(value) || 0
@@ -36,6 +45,18 @@ function place(entry: any) {
   if (!entry?.uid || full.value)
     return
   void request('placeDecor', { uid: entry.uid })
+}
+
+function claimGift(entry: any) {
+  if (!entry?.slot || Number(entry.pendingGifts) <= 0)
+    return
+  void request('claimDecorReward', { slot: entry.slot })
+}
+
+function recall(entry: any) {
+  if (!entry?.slot)
+    return
+  void request('recallDecor', { slot: entry.slot })
 }
 </script>
 
@@ -86,7 +107,10 @@ function place(entry: any) {
               </span>
             </div>
           </div>
-          <p class="decor-note">同色系光环效果相加，最多同时放置 {{ decor.limit }} 只，可不同色系混搭。</p>
+          <p class="decor-note">
+            同色系光环效果相加，最多同时放置 {{ decor.limit }} 只，可不同色系混搭。
+            <template v-if="pendingGifts > 0">当前待领取闪耀礼包 ×{{ pendingGifts }}，领取后进入仓库道具。</template>
+          </p>
         </div>
 
         <section class="decor-section">
@@ -107,7 +131,19 @@ function place(entry: any) {
                 <span class="decor-card__badge">当前</span>
               </div>
               <div class="decor-card__foot">
-                <span class="decor-card__slot">装扮位 #{{ entry.slot }}</span>
+                <span class="decor-card__slot">
+                  <template v-if="entry.pendingGifts > 0">闪耀礼包 ×{{ entry.pendingGifts }} 待领取</template>
+                  <template v-else-if="entry.nextDropAtMs > 0">{{ nextDropText(entry) }}</template>
+                  <template v-else>已放置</template>
+                </span>
+                <div class="decor-card__actions">
+                  <NButton v-if="entry.pendingGifts > 0" size="small" type="primary" :disabled="disabled" @click="claimGift(entry)">
+                    领取礼包
+                  </NButton>
+                  <NButton size="small" :disabled="disabled" @click="recall(entry)">
+                    收回
+                  </NButton>
+                </div>
               </div>
             </article>
           </div>
@@ -153,7 +189,7 @@ function place(entry: any) {
           />
         </section>
 
-        <p class="decor-footnote">已放置在场景中的闪耀动物会显示为「当前」；本面板支持放置，收回操作请在游戏内「装扮」中完成。</p>
+        <p class="decor-footnote">已放置在场景中的闪耀动物会显示为「当前」，掉落的闪耀礼包可在这里直接领取并进入仓库道具；收回前会确认同色光环档位变化，收回后可在下方重新放置。</p>
       </template>
     </RanchGate>
   </div>
@@ -359,8 +395,14 @@ function place(entry: any) {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
   margin-top: auto;
+}
+
+.decor-card__actions {
+  display: flex;
+  gap: 6px;
 }
 
 .decor-card__slot {
