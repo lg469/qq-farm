@@ -348,7 +348,7 @@ const ranchFeedStages = [
           <BaseSwitch v-model="settings.automation.skip_own_weed_bug" label="巡田时跳过一键务农" />
         </div>
         <div class="automation-setting-item">
-          <BaseSwitch v-model="settings.automation.skip_auto_social_cleanup" label="巡田时保留农场放置道具" />
+          <BaseSwitch v-model="settings.automation.farm_auto_clean_interaction_items" label="自动清理互动道具" />
         </div>
         <div class="automation-setting-item">
           <BaseSwitch v-model="settings.automation.land_upgrade" label="自动升级土地" />
@@ -366,6 +366,13 @@ const ranchFeedStages = [
           <BaseSwitch v-model="settings.automation.fertilizer_gift" label="自动填充化肥" />
         </div>
       </div>
+      <details class="automation-notes">
+        <summary>互动道具清理说明</summary>
+        <p>
+          开启后自动清理好友放在自己农场的烟花、小兔子、大葱、青蛙，以及地块上的黄金虫、足球、乌云（点燃烟花可获得经验）；
+          即使关闭「自动种植收获」也会按 10 分钟周期检查。关闭则保留在场上，留给农场主手动点燃或处理。
+        </p>
+      </details>
       <!-- 时间输入框比开关高，单独一行，避免把整行开关拉成大方框。 -->
       <div class="mt-2 max-w-md">
         <HourInput

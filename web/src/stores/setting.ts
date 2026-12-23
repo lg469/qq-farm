@@ -78,7 +78,9 @@ export interface AutomationConfig {
   rare_shop_stagger_minutes?: number
   rare_shop_only_missing_illustrated?: boolean
   skip_own_weed_bug?: boolean
-  /** 巡田时跳过清理农场里已放置的互动道具（烟花/兔子/大葱），留给农场主手动点燃。 */
+  /** 自动清理自己农场里已放置的互动道具（烟花/兔子/大葱/青蛙及地块级黄金虫/足球/乌云）。 */
+  farm_auto_clean_interaction_items?: boolean
+  /** @deprecated 旧版反向开关，已由 farm_auto_clean_interaction_items 取代。 */
   skip_auto_social_cleanup?: boolean
   show_manual_fertilizer?: boolean
   solar_calendar_claim_events?: boolean

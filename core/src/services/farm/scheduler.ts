@@ -49,8 +49,87 @@ let pushCheckAt = Infinity;
 let scheduledAt = Infinity;
 let wakeQueued = false;
 let nextOrdinaryPushAt = 0;
+/** 独立自动清理互动道具的巡检间隔：即使关闭「自动种植收获」也按该周期检查。 */
+const AUTO_CLEAN_INTERACTION_ITEMS_INTERVAL_MS = 10 * 60_000;
 
 // ============ 农场循环 ============
+
+function isAutoCleanInteractionItemsEnabled(): boolean {
+    return isAutomationOn('farm_auto_clean_interaction_items') && !isAutomationOn('skip_auto_social_cleanup');
+}
+
+function scheduleAutoCleanInteractionItems(delayMs: number): void {
+    if (!farmLoopRunning || !isAutoCleanInteractionItemsEnabled()) return;
+    farmScheduler.setTimeoutTask('farm_auto_clean_interaction_items', Math.max(0, delayMs), async () => {
+        if (!farmLoopRunning || !isAutoCleanInteractionItemsEnabled()) return;
+        await runExclusiveAutomationTask('farm_auto_clean_interaction_items', async () => {
+            await runWithRequestClass('farm', checkAutoCleanInteractionItemsOnce);
+        }, { detached: true });
+    });
+}
+
+function syncAutoCleanInteractionItemsTimer(): void {
+    if (!farmLoopRunning || !isAutoCleanInteractionItemsEnabled()) {
+        farmScheduler.clear('farm_auto_clean_interaction_items_interval');
+        farmScheduler.clear('farm_auto_clean_interaction_items');
+        return;
+    }
+    if (farmScheduler.has('farm_auto_clean_interaction_items_interval')) return;
+    farmScheduler.setIntervalTask('farm_auto_clean_interaction_items_interval', AUTO_CLEAN_INTERACTION_ITEMS_INTERVAL_MS, () => {
+        scheduleAutoCleanInteractionItems(0);
+    });
+    scheduleAutoCleanInteractionItems(20_000);
+}
+
+/**
+ * 自动清理自己农场里已放置的互动道具：
+ * - 农场级社交事件（烟花 / 小兔子 / 大葱 / 青蛙）：由 social_event_item_ids 清理；
+ * - 地块级互动效果（黄金虫 / 足球 / 乌云）：由 needInteractionCleanup 指定的地块清理。
+ * 单独成步，关闭「自动种植收获」后仍可独立工作；没有可清理项时不发 Farming 请求。
+ */
+async function checkAutoCleanInteractionItemsOnce(): Promise<boolean> {
+    if (!isAutoCleanInteractionItemsEnabled() || inFarmQuietHours()) return false;
+    const gid = toNum(getUserState().gid);
+    if (gid <= 0) return false;
+    let landsReply: any;
+    try {
+        landsReply = await getAllLands();
+    } catch (e: any) {
+        logWarn('农场', `自动清理互动道具读取土地失败: ${e.message}`, {
+            module: 'farm', event: '自动清理互动道具', result: 'error',
+        });
+        return false;
+    }
+    const lands = Array.isArray(landsReply?.lands) ? landsReply.lands : [];
+    if (lands.length === 0) return false;
+    const status = analyzeLands(lands, false, gid);
+    const socialEventItemIds = getCleanableFarmSocialEventItemIds(landsReply);
+    const interactionLandIds: number[] = [...new Set(status.needInteractionCleanup || [])] as number[];
+    if (!socialEventItemIds.length && !interactionLandIds.length) return false;
+    // 农场级道具不绑地块，但 Farming 仍需携带一块有效作物地（与手动清理同一协议）。
+    const fallbackLand = lands.find((land: any) => land?.unlocked
+        && Array.isArray(land?.plant?.phases) && land.plant.phases.length > 0);
+    const fallbackLandId = toNum(status.growing[0] || status.harvestable[0] || status.dead[0] || fallbackLand?.id);
+    if (socialEventItemIds.length > 0 && fallbackLandId <= 0) return false;
+    const farmingLandIds = [...new Set([
+        ...interactionLandIds,
+        ...(socialEventItemIds.length > 0 ? [fallbackLandId] : []),
+    ])];
+    if (farmingLandIds.length === 0) return false;
+    try {
+        await farming(farmingLandIds, socialEventItemIds);
+        log('农场', `自动清理互动道具：地块 ${interactionLandIds.length} 处，农场级 ${socialEventItemIds.length} 种`, {
+            module: 'farm', event: '自动清理互动道具', result: 'ok',
+            landCount: interactionLandIds.length, itemCount: socialEventItemIds.length,
+        });
+        return true;
+    } catch (e: any) {
+        logWarn('农场', `自动清理互动道具失败: ${e.message}`, {
+            module: 'farm', event: '自动清理互动道具', result: 'error',
+        });
+        return false;
+    }
+}
 
 function canContinueFarm(generation: number): boolean {
     return generation === farmLoopGeneration
@@ -327,10 +406,9 @@ async function runFarmOperation(
 
     const state = getUserState();
     const status = analyzeLands(lands, isFirstFarmCheck, state.gid);
-    // 自动巡田的「一键务农」默认会连带清理农场里已放置的互动道具（烟花 / 小兔子 / 大葱），
-    // 于是刚放上去的烟花下一轮就被清掉，农场页也看不到待清理项。
-    // 打开 skip_auto_social_cleanup 后自动模式不再清理，留给农场主手动点燃；手动「一键务农」不受影响。
-    const skipAutoSocialCleanup = opType === 'all' && isAutomationOn('skip_auto_social_cleanup');
+    // 自动巡田的「一键务农」会按 farm_auto_clean_interaction_items 开关连带清理农场里已放置的互动道具
+    // （烟花 / 小兔子 / 大葱 / 青蛙）；关闭后自动模式不再清理，留给农场主手动点燃，手动「一键务农」不受影响。
+    const skipAutoSocialCleanup = opType === 'all' && !isAutoCleanInteractionItemsEnabled();
     const socialEventItemIds: number[] = skipAutoSocialCleanup ? [] : getCleanableFarmSocialEventItemIds(landsReply);
     const hasTargetLandId = targetLandIdInput !== null
         && targetLandIdInput !== undefined
@@ -608,6 +686,8 @@ function startFarmCheckLoop(options: { externalScheduler?: boolean } = {}): void
     }
     // 启动化肥自动购买检测定时器
     startFertilizerBuyCheckTimer();
+    // 启动互动道具独立清理定时器（不依赖「自动种植收获」）
+    syncAutoCleanInteractionItemsTimer();
 }
 
 function queuePushCheck(urgent: boolean, social: boolean, count: number): void {
@@ -640,6 +720,10 @@ function onLandsChangedPush(lands: any[], hostGid?: number): void {
 
 function onFarmSocialEventsChangedPush(events: any[]): void {
     if (isAutomationOn('farm_push')) queuePushCheck(false, true, events.length);
+    // 关闭自动种植收获时巡田不会触发，但开启了自动清理互动道具就仍要及时处理新放上来的道具。
+    if (!canContinueFarm(farmLoopGeneration) && isAutoCleanInteractionItemsEnabled()) {
+        scheduleAutoCleanInteractionItems(5_000);
+    }
 }
 
 function stopFarmCheckLoop(): void {
@@ -668,6 +752,7 @@ function refreshFarmCheckLoop(delayMs: number = 200): void {
         pushCheckAt = Infinity;
     }
     updateMaturityWake();
+    syncAutoCleanInteractionItemsTimer();
     if (farmScheduler.has('farm_plant_continue')) {
         farmScheduler.clear('farm_plant_continue');
         schedulePlantContinuation(farmLoopGeneration, automaticPlantPacing, delayMs);
@@ -737,6 +822,8 @@ async function checkFertilizerBuyOnce(): Promise<void> {
 
 module.exports = {
     checkFarm,
+    checkAutoCleanInteractionItemsOnce,
+    isAutoCleanInteractionItemsEnabled,
     runFarmOperation,
     scheduleNextFarmCheck,
     startFarmCheckLoop,

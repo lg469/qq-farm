@@ -92,8 +92,9 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         fertilizer_land_types: [...DEFAULT_FERTILIZER_LAND_TYPES],
         fertilizer_smart_seconds: 300,
         skip_own_weed_bug: true,
-        // 默认跟随一键务农清理别人放置的道具（点燃烟花还能拿经验）；
-        // 想留着自己点掉或录屏时再打开这个跳过开关。
+        // 自动清理互动道具（点燃烟花还能拿经验）；关闭后道具留在场上等手动处理。
+        farm_auto_clean_interaction_items: true,
+        // 旧版反向开关，仅用于兼容历史配置文件；加载时迁移到上面的新开关。
         skip_auto_social_cleanup: false,
         show_manual_fertilizer: true,
         solar_calendar_claim_events: true,
@@ -483,6 +484,12 @@ function normalizeAccountConfig(input: unknown, fallback: AccountConfig = accoun
                 const typed = normalizeTypedAutomationValue(k, v, (cfg.automation as any)[k]);
                 (cfg.automation as any)[k] = typed === undefined ? !!v : typed;
             }
+        }
+        // 旧版反向开关（skip_auto_social_cleanup=true）迁移为新版正向开关关闭，
+        // 同时清掉旧字段，避免用户重新打开新开关时仍被旧值挡住。
+        if (src.automation.farm_auto_clean_interaction_items === undefined && src.automation.skip_auto_social_cleanup === true) {
+            cfg.automation.farm_auto_clean_interaction_items = false;
+            cfg.automation.skip_auto_social_cleanup = false;
         }
     }
 

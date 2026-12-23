@@ -11,6 +11,8 @@ const scheduler = require('./scheduler');
 module.exports = {
     // 从 api.js
     checkFarm: scheduler.checkFarm,
+    checkAutoCleanInteractionItemsOnce: scheduler.checkAutoCleanInteractionItemsOnce,
+    isAutoCleanInteractionItemsEnabled: scheduler.isAutoCleanInteractionItemsEnabled,
     startFarmCheckLoop: scheduler.startFarmCheckLoop,
     stopFarmCheckLoop: scheduler.stopFarmCheckLoop,
     refreshFarmCheckLoop: scheduler.refreshFarmCheckLoop,
