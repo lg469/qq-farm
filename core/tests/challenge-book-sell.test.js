@@ -65,7 +65,7 @@ function createWarehouseHarness(bagItems) {
     return { calls, sellItems: require('../dist/services/warehouse').sellItems };
 }
 
-test('初级/中级挑战书在游戏内已开放出售，背包出售信息可用且定价正确', () => {
+test('初/中/高级挑战书在游戏内已开放出售，背包出售信息可用且定价正确', () => {
     const basic = getEffectiveSellInfo(80101);
     assert.equal(basic.sellable, true);
     assert.equal(basic.status, 'available');
@@ -77,10 +77,16 @@ test('初级/中级挑战书在游戏内已开放出售，背包出售信息可�
     assert.equal(intermediate.status, 'available');
     assert.deepEqual(intermediate.sells, [{ currencyId: 1001, price: 60000 }]);
     assert.equal(getItemById(80102).name, '中级挑战书');
+
+    const advanced = getEffectiveSellInfo(80103);
+    assert.equal(advanced.sellable, true);
+    assert.equal(advanced.status, 'available');
+    assert.deepEqual(advanced.sells, [{ currencyId: 1002, price: 6 }]);
+    assert.equal(getItemById(80103).name, '高级挑战书');
 });
 
-test('高级挑战书与其它「拥有物品:」条件道具仍保持不可出售', () => {
-    for (const id of [80103, 2140, 401009]) {
+test('其它「拥有物品:」条件道具（头像框、铭牌）仍保持不可出售', () => {
+    for (const id of [2140, 2166, 401009, 401012]) {
         const info = getEffectiveSellInfo(id);
         assert.equal(info.sellable, false, `${id} 不应被误开放出售`);
         assert.equal(info.status, 'conditional');
@@ -88,14 +94,16 @@ test('高级挑战书与其它「拥有物品:」条件道具仍保持不可出�
     }
 });
 
-test('出售初级/中级挑战书时发送 ItemService.Sell 请求并携带 id/count/uid', async () => {
+test('出售初/中/高级挑战书时发送 ItemService.Sell 请求并携带 id/count/uid', async () => {
     const { calls, sellItems } = createWarehouseHarness([
         { id: '80101', uid: '11', count: '2' },
         { id: '80102', uid: '22', count: '3' },
+        { id: '80103', uid: '33', count: '1' },
     ]);
     const reply = await sellItems([
         { id: 80101, count: 2, uid: 11 },
         { id: 80102, count: 3, uid: 22 },
+        { id: 80103, count: 1, uid: 33 },
     ]);
     assert.equal(reply.get_items[0].count.toString(), '80000');
     const sellCall = calls.find(c => c.method === 'Sell');
@@ -105,13 +113,14 @@ test('出售初级/中级挑战书时发送 ItemService.Sell 请求并携带 id/
     assert.deepEqual(sent.items.map(it => [it.id.toString(), it.count.toString(), it.uid.toString()]), [
         ['80101', '2', '11'],
         ['80102', '3', '22'],
+        ['80103', '1', '33'],
     ]);
 });
 
-test('出售高级挑战书仍被拒绝，不向服务端发 Sell 请求', async () => {
-    const { calls, sellItems } = createWarehouseHarness([{ id: '80103', uid: '33', count: '1' }]);
+test('出售头像框等其它条件道具仍被拒绝，不向服务端发 Sell 请求', async () => {
+    const { calls, sellItems } = createWarehouseHarness([{ id: '2140', uid: '44', count: '1' }]);
     await assert.rejects(
-        () => sellItems([{ id: 80103, count: 1, uid: 33 }]),
+        () => sellItems([{ id: 2140, count: 1, uid: 44 }]),
         /当前不可出售/
     );
     assert.equal(calls.some(c => c.method === 'Sell'), false);

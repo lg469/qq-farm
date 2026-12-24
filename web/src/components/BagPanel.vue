@@ -228,8 +228,16 @@ function getSellStatusText(item: any) {
   return '不可出售'
 }
 
+// 夺宝挑战书售价远低于夺宝价值，禁止被「全选 + 批量出售」顺带卖掉，
+// 只允许单件确认出售（确认弹窗会额外提示），避免误卖。
+const CHALLENGE_BOOK_IDS = new Set([80101, 80102, 80103])
+
+function isChallengeBook(item: any) {
+  return CHALLENGE_BOOK_IDS.has(Number(item?.id || 0))
+}
+
 function canBatchSell(item: any) {
-  return canSell(item) && Number(item.count || 0) > 0
+  return canSell(item) && Number(item.count || 0) > 0 && !isChallengeBook(item)
 }
 
 function canUse(item: any) {
@@ -334,6 +342,9 @@ function handleSellClick(item: any) {
   ]
   if (totalPrice > 0) {
     messages.push(`售出总金币：${totalPrice}${priceUnit}`)
+  }
+  if (isChallengeBook(item)) {
+    messages.push('提示：挑战书可用于萌宠夺宝，售出后无法撤销，请确认不再需要。')
   }
   confirmModal.value = {
     show: true,

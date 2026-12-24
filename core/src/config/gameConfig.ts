@@ -576,10 +576,10 @@ interface EffectiveSellInfo {
  * 游戏内已开放出售、但配置 sell_cond 写成「拥有物品:<自身ID>」的道具。
  * 现有 sell-conditions 只解析活动窗口与过期条件，不识别「拥有物品」，
  * 导致背包始终显示「条件出售」且 /api/bag/sell 拒绝出售；
- * 此处仅放行游戏内确认可出售的初级 / 中级挑战书，
- * 不误开放高级挑战书、头像框、铭牌等其它条件出售道具。
+ * 此处仅精确放行初级 / 中级 / 高级挑战书，
+ * 不误开放头像框、铭牌等其它「拥有物品:」条件出售道具。
  */
-const OWN_ITEM_SELLABLE_IDS: Set<number> = new Set([80101, 80102]);
+const OWN_ITEM_SELLABLE_IDS: Set<number> = new Set([80101, 80102, 80103]);
 
 /** Resolve prices whose normal or explicitly confirmed conditional sale is available. */
 function getEffectiveSellInfo(
