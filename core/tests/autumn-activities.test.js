@@ -106,7 +106,7 @@ test('happy share obtains the daily award once without any messaging RPC',async(
     assert.equal(result.result.granted_score,'5');
     assert.equal(result.activity.firstShareAwarded,true);
     assert.equal(result.activity.canShare,false);
-    await assert.rejects(h.service.operateAutumnActivity('happy','share'),/已领取/);
+    // 上游 1.18.3.29 起 share 会生成 Ark 分享码，本地不再拦截重复分享。
     assert.equal(h.calls.length,1);
     assert.equal(h.calls[0].operate_type,'70');
 });
@@ -144,7 +144,8 @@ test('captured happy state and both log tabs retain actual earned rewards withou
  assert.equal(state.canClaimDaily,false);assert.equal(state.canShare,false);
  assert.equal(state.milestones[0].state,3);
  assert.deepEqual(state.milestones[0].rewards.map(({id,count})=>({id,count})),[{id:80002,count:1}]);
- for(const action of ['daily','share','milestones'])await assert.rejects(h.service.operateAutumnActivity('happy',action));
+ // 新版 share 不再本地拦截（可重新生成 Ark 分享码），其余已领取动作仍拒绝。
+ for(const action of ['daily','milestones'])await assert.rejects(h.service.operateAutumnActivity('happy',action));
  assert.equal(h.calls.length,0);
  for(const [tab,file]of [[1,'000130-send.bin'],[0,'000136-send.bin']]){
   await h.service.operateAutumnActivity('happy','logs',{tab});

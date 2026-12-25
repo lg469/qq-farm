@@ -19,6 +19,7 @@ import GiftCodeRedeemCard from '@/components/settings/GiftCodeRedeemCard.vue'
 import PushChannelsManager from '@/components/settings/PushChannelsManager.vue'
 import ReleaseRollbackPanel from '@/components/settings/ReleaseRollbackPanel.vue'
 import GameResourceSyncPanel from '@/components/settings/GameResourceSyncPanel.vue'
+import HarvestLinkSettings from '@/components/settings/HarvestLinkSettings.vue'
 import SettingsSection from '@/components/settings/SettingsSection.vue'
 import SmtpSettings from '@/components/settings/SmtpSettings.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -1983,6 +1984,14 @@ onBeforeUnmount(() => {
           </div>
 
           <AccountKeepAliveCard @notify="showAlert" />
+
+          <!-- 收获关联（大小号）：仅模型层，联动收获链路尚未接入 -->
+          <HarvestLinkSettings
+            v-if="currentAccountId"
+            :account-id="currentAccountId"
+            :accounts="accounts"
+            @open-account="selectAccount({ id: $event })"
+          />
 
           <AccountModal
             :show="showModal"
