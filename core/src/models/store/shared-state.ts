@@ -67,8 +67,12 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         friend_help: true,
         friend_bad: true,
         friend_help_protect_dog_ignore_exp_limit: true,
+        friend_close_help_harvest: true,
+        friend_close_help_plant: true,
         task: true,
         fertilizer_gift: false,
+        // 每日自动打开同气连枝礼包（101351）：当天开过就不再翻背包，跨日再开。
+        open_companion_gift: true,
         fertilizer_buy_organic: false,
         fertilizer_buy_normal: false,
         mystery_shop_auto_buy: false,
@@ -472,18 +476,7 @@ function normalizeAccountConfig(input: unknown, fallback: AccountConfig = accoun
         }
         for (const [k, v] of Object.entries(migrateRanchMarketAutomation(src.automation))) {
             if (!ALLOWED_AUTOMATION_KEYS.has(k)) continue;
-            if (k === 'fertilizer') {
-                cfg.automation.fertilizer = normalizeFertilizerMode(v, cfg.automation.fertilizer);
-            } else if (k === 'fertilizer_land_types') {
-                cfg.automation.fertilizer_land_types = normalizeFertilizerLandTypes(v, cfg.automation.fertilizer_land_types);
-            } else if (k.startsWith('ranch_')) {
-                (cfg.automation as any)[k] = normalizeRanchSetting(k, v);
-            } else if (k === 'fertilizer_smart_seconds') {
-                cfg.automation.fertilizer_smart_seconds = Math.max(30, Math.min(3600, Number(v) || 300));
-            } else {
-                const typed = normalizeTypedAutomationValue(k, v, (cfg.automation as any)[k]);
-                (cfg.automation as any)[k] = typed === undefined ? !!v : typed;
-            }
+            (cfg.automation as any)[k] = normalizeAutomationValue(k, v, (cfg.automation as any)[k]);
         }
         // 旧版反向开关（skip_auto_social_cleanup=true）迁移为新版正向开关关闭，
         // 同时清掉旧字段，避免用户重新打开新开关时仍被旧值挡住。

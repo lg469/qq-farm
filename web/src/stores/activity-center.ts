@@ -2034,7 +2034,7 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
               : { claimed: true, grantId: '', reward: { id: '', name: '', count: '', image: '', rarity: null } },
             actions: {
               ...qingMei.actions,
-              claimSeed: { enabled: false, available: false, availabilityKnown: true, count: null },
+              claimSeed: { ...qingMei.actions.claimSeed, enabled: false, available: false, availabilityKnown: true, count: null },
             },
           },
         }
