@@ -25,7 +25,7 @@ const gameplayModules: Record<ActivityGameplayKey, ActivityGameplayModule> = {
   winterwish: winterWishGameplay,
 }
 
-function inferGameplayKey(activity: ActivityDirectoryItemDto): ActivityGameplayKey | null {
+export function inferGameplayKey(activity: ActivityDirectoryItemDto): ActivityGameplayKey | null {
   if (activity.detailTarget === 'wish' || activity.detailTarget === 'happy')
     return activity.detailTarget
   if (activity.gameplayKey)
