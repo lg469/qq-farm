@@ -7,11 +7,12 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import api from '@/api'
 import AccountModal from '@/components/AccountModal.vue'
+import ConfirmModal from '@/components/ConfirmModal.vue'
 import RemarkModal from '@/components/RemarkModal.vue'
 import BrandMark from '@/components/ui/BrandMark.vue'
 import { useCopyFeedback } from '@/composables/useCopyFeedback'
 import { useUnsavedEditGuard } from '@/composables/useUnsavedEditGuard'
-import { getSpaceMenu } from '@/router/menu'
+import { getSpaceMenu, spaceOfMeta } from '@/router/menu'
 import { getPlatformClass, getPlatformLabel, useAccountStore } from '@/stores/account'
 import { useAppStore } from '@/stores/app'
 import { useAppUpdateStore } from '@/stores/app-update'
@@ -117,12 +118,14 @@ function openRemarkModal(acc: any) {
 
 onMounted(() => {
   accountStore.fetchAccounts()
+  accountStore.fetchCodeHealth()
   checkConnection()
   // 获取当前用户信息
   userStore.fetchUserInfo()
 })
 
 onBeforeUnmount(() => {
+  clearReloginButtonTimer()
   statusStore.disconnectRealtime()
 })
 
@@ -181,7 +184,11 @@ function handleAccountAvatarError(account: any) {
 }
 
 useIntervalFn(checkConnection, 30000)
-useIntervalFn(refreshStatusFallback, 10000)
+useIntervalFn(() => {
+  refreshStatusFallback()
+  // Code 自动监听的数据源：10 秒一次快照，账号管理页据此判定是否需要自动补 Code。
+  accountStore.fetchCodeHealth()
+}, 10000)
 
 watch(() => currentAccount.value?.id || currentAccount.value?.uin || '', () => {
   const accountRef = currentAccount.value?.id || currentAccount.value?.uin
@@ -304,8 +311,55 @@ const connectionStatus = computed(() => {
   }
 })
 
+// 切号时 status 会被清成 null，'未连接' 先闪一下再变回 '运行中'；这个窗口里「重新登录」是亮着的，
+// 本来就已登录的账号很容易误触。所以断线状态要持续满这么久才露出按钮，点它还要再确认一次。
+const RELOGIN_BUTTON_DELAY_MS = 5000
+const showReloginButton = ref(false)
+const showReloginConfirm = ref(false)
+let reloginButtonTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearReloginButtonTimer() {
+  if (reloginButtonTimer === null)
+    return
+  clearTimeout(reloginButtonTimer)
+  reloginButtonTimer = null
+}
+
+// 账号也进 key：在两个都没连上的账号之间切换时，计时要重新开始，不该沿用上一个账号攒出来的时长。
+watch(
+  () => `${connectionStatus.value.text}|${currentAccount.value?.id || currentAccount.value?.uin || ''}`,
+  (key) => {
+    clearReloginButtonTimer()
+    showReloginButton.value = false
+    showReloginConfirm.value = false
+    if (!key.startsWith('未连接|'))
+      return
+    reloginButtonTimer = setTimeout(() => {
+      reloginButtonTimer = null
+      showReloginButton.value = true
+    }, RELOGIN_BUTTON_DELAY_MS)
+  },
+  { immediate: true },
+)
+
+function askRelogin() {
+  showReloginConfirm.value = true
+  showAccountDropdown.value = false
+}
+
+function confirmRelogin() {
+  showReloginConfirm.value = false
+  // 确认过就先把按钮收回去：状态刷新成 '运行中' 或再次断线满时长后，它自己会再出现。
+  clearReloginButtonTimer()
+  showReloginButton.value = false
+  accountToEdit.value = currentAccount.value
+  showAccountModal.value = true
+}
+
+const currentSpace = computed(() => spaceOfMeta(route.meta))
+const spaceLabel = computed(() => currentSpace.value === 'ranch' ? '牧场' : currentSpace.value === 'restaurant' ? '餐厅' : '农场')
 const navItems = computed(() => {
-  return getSpaceMenu(route.meta.gameSpace === 'ranch')
+  return getSpaceMenu(currentSpace.value)
     .map(item => ({
       path: item.path ? `/${item.path}` : '/',
       label: item.label,
@@ -371,11 +425,11 @@ async function copyToken() {
           <div class="sidebar-brand__identity min-w-0 flex items-center gap-2.5">
             <BrandMark class="brand-mark" :size="28" />
             <span v-show="!isSidebarCollapsed" class="min-w-0 truncate text-sm font-display font-semibold">
-              QQ{{ route.meta.gameSpace === 'ranch' ? '牧场' : '农场' }}智能助手
+              QQ{{ spaceLabel }}智能助手
             </span>
           </div>
         </template>
-        QQ{{ route.meta.gameSpace === 'ranch' ? '牧场' : '农场' }}智能助手
+        QQ{{ spaceLabel }}智能助手
       </NTooltip>
       <!-- Mobile Close Button -->
       <NButton
@@ -431,7 +485,7 @@ async function copyToken() {
                   </span>
                   <div class="mt-0.5 flex items-center gap-1.5">
                     <span
-                      class="admin-badge rounded-lg px-1.5 py-0.2 text-[10px] leading-tight font-medium"
+                      class="admin-badge rounded-lg px-1.5 py-0.2 text-[10px] font-medium leading-tight"
                     >
                       超级管理员
                     </span>
@@ -515,7 +569,7 @@ async function copyToken() {
                   <div class="mt-0.5 flex items-center gap-1.5">
                     <span
                       v-if="platform"
-                      class="rounded-lg px-1.5 py-0.2 text-[10px] leading-tight font-medium"
+                      class="rounded-lg px-1.5 py-0.2 text-[10px] font-medium leading-tight"
                       :class="getPlatformClass(currentAccount?.platform)"
                     >
                       {{ platform }}
@@ -570,7 +624,7 @@ async function copyToken() {
                     <div class="flex items-center gap-1.5">
                       <span
                         v-if="getPlatformLabel(acc.platform)"
-                        class="rounded-lg px-1.5 py-0.2 text-[10px] leading-tight font-medium"
+                        class="rounded-lg px-1.5 py-0.2 text-[10px] font-medium leading-tight"
                         :class="getPlatformClass(acc.platform)"
                       >
                         {{ getPlatformLabel(acc.platform) }}
@@ -614,10 +668,10 @@ async function copyToken() {
 
       <!-- Re-login prompt when account is stopped/disconnected -->
       <button
-        v-if="connectionStatus.text === '未连接'"
+        v-if="showReloginButton"
         type="button"
-        class="sidebar-relogin-btn mt-2 w-full flex items-center gap-2 rounded-xl px-3 py-2 text-sm transition-colors font-medium"
-        @click="accountToEdit = currentAccount; showAccountModal = true; showAccountDropdown = false"
+        class="sidebar-relogin-btn mt-2 w-full flex items-center gap-2 rounded-xl px-3 py-2 text-sm font-medium transition-colors"
+        @click="askRelogin"
       >
         <div class="i-carbon-renew shrink-0 text-base" />
         <span v-show="!isSidebarCollapsed">重新登录</span>
@@ -811,6 +865,16 @@ async function copyToken() {
     :edit-data="accountToEdit"
     @close="showAccountModal = false; accountToEdit = null"
     @saved="handleAccountSaved"
+  />
+
+  <ConfirmModal
+    :show="showReloginConfirm"
+    title="重新登录当前账号？"
+    :message="`当前显示未连接的账号：${displayName}。\n\n如果它本来就是登录状态（刚切换账号、状态还没刷新的时候最常见），请先取消——重新提交登录码会另起一次登录。确认确实掉线了再点「重新登录」。`"
+    type="danger"
+    confirm-text="重新登录"
+    @confirm="confirmRelogin"
+    @cancel="showReloginConfirm = false"
   />
 
   <RemarkModal
@@ -1025,7 +1089,7 @@ async function copyToken() {
 
 .sidebar-tooltip-content strong {
   font-size: 12px;
-  font-weight: var(--fw-600);
+  font-weight: 600;
 }
 
 .sidebar-tooltip-content span {
@@ -1061,7 +1125,7 @@ nav a:hover {
 .router-link-active {
   background: var(--ui-primary-soft) !important;
   color: var(--ui-primary) !important;
-  font-weight: var(--fw-600);
+  font-weight: 600;
   box-shadow: inset 0 0 0 1px rgba(67, 141, 99, 0.13) !important;
   border-radius: 8px;
   opacity: 1 !important;
@@ -1074,7 +1138,7 @@ nav a:hover {
 .router-link-exact-active {
   background: var(--ui-primary-soft) !important;
   color: var(--ui-primary) !important;
-  font-weight: var(--fw-600);
+  font-weight: 600;
   box-shadow: inset 0 0 0 1px rgba(67, 141, 99, 0.13) !important;
   border-radius: 8px;
   opacity: 1 !important;
