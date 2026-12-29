@@ -76,7 +76,8 @@ async function request(id: number, owner: number, params: any) {
             const sceneData = requested === 2 ? decoded.big_farm_scene_ext_data
                 : requested === 3 ? decoded.restaurant_scene_ext_data
                 : decoded.farm_scene_ext_data;
-            if (decoded.global_scene_id !== requested || !sceneData?.length) throw new Error('游戏场景登录回包不完整');
+            // 餐厅详情由 restaurantpb 单独读取，场景 3 登录回包可省略初始快照；只校验场景 ID。
+            if (decoded.global_scene_id !== requested || (requested !== 3 && !sceneData?.length)) throw new Error('游戏场景登录回包不完整');
             network.getUserState().globalSceneId = requested;
             sceneUncertain = false;
         }

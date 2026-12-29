@@ -7,14 +7,8 @@ const { createRequire } = require('node:module');
 const { loadProto, types } = require('../dist/utils/proto');
 const { CONFIG } = require('../dist/config/config');
 
-async function harness(platform) {
-    await loadProto();
-    CONFIG.platform = platform;
-    const file = path.resolve(__dirname, '../dist/utils/network.js');
-    const realRequire = createRequire(file);
-    const steps = [];
-    let sceneResolve;
-    const overrides = {
+function networkOverrides(steps = []) {
+    return {
         ws: { OPEN: 1 },
         '../services/scheduler': { createScheduler: () => ({ clear() {}, clearAll() {} }) },
         '../services/ace': { startAceRuntime: () => steps.push('ace') },
@@ -30,6 +24,16 @@ async function harness(platform) {
             sleep: async () => {},
         },
     };
+}
+
+async function harness(platform) {
+    await loadProto();
+    CONFIG.platform = platform;
+    const file = path.resolve(__dirname, '../dist/utils/network.js');
+    const realRequire = createRequire(file);
+    const steps = [];
+    let sceneResolve;
+    const overrides = networkOverrides(steps);
     const sandbox = { require: name => overrides[name] || realRequire(name), module: { exports: {} }, exports: {}, Buffer, console: { warn() {} }, process, steps };
     vm.runInNewContext(`${fs.readFileSync(file, 'utf8')}
         module.exports.run = async (respond, scene) => {
@@ -105,4 +109,32 @@ test('explicit historical QQ and WeChat clients retain single-stage login', asyn
             assert.equal(old.steps.at(-1), 'ready');
         }
     } finally { Object.assign(CONFIG, saved); }
+});
+
+test('restaurant scene 3 login accepts replies without initial snapshot while farm keeps strict check', async () => {
+    await loadProto();
+    const file = path.resolve(__dirname, '../dist/utils/network.js');
+    const realRequire = createRequire(file);
+    const overrides = networkOverrides();
+    const sandbox = { require: name => overrides[name] || realRequire(name), module: { exports: {} }, exports: {}, Buffer, console: { warn() {} }, process };
+    vm.runInNewContext(`${fs.readFileSync(file, 'utf8')}
+        module.exports.loginScene = (id, reply) => {
+            sendMsgAsync = async () => ({ body: reply });
+            return loginGameScene(id);
+        };
+        module.exports.getUserState = () => userState;
+    `, sandbox, { filename: file });
+    const api = sandbox.module.exports;
+    const restaurantReply = types.PlayerSceneLoginReply.encode({ global_scene_id: 3 }).finish();
+    const scene = await api.loginScene(3, restaurantReply);
+    assert.equal(Number(scene.global_scene_id), 3);
+    assert.equal(api.getUserState().globalSceneId, 3);
+    await assert.rejects(
+        () => api.loginScene(3, types.PlayerSceneLoginReply.encode({ global_scene_id: 1 }).finish()),
+        /游戏场景登录回包不完整/,
+    );
+    await assert.rejects(
+        () => api.loginScene(1, types.PlayerSceneLoginReply.encode({ global_scene_id: 1 }).finish()),
+        /游戏场景登录回包不完整/,
+    );
 });

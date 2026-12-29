@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
 const { loadProto, types } = require('../dist/utils/proto');
 
-async function createWorker(replyData) {
+async function createWorker(replyData, requestedScene = 3) {
     await loadProto();
     const messages = [];
     let onMessage;
@@ -21,7 +21,7 @@ async function createWorker(replyData) {
         networkEvents: new EventEmitter(),
         async sendMsgAsync(_service, _method, body, options) {
             const request = types.PlayerSceneLoginRequest.decode(body);
-            assert.equal(Number(request.global_scene_id), 3);
+            assert.equal(Number(request.global_scene_id), requestedScene);
             options?.onSent?.();
             return {
                 body: types.PlayerSceneLoginReply.encode(replyData).finish(),
@@ -54,7 +54,7 @@ async function createWorker(replyData) {
     assert.equal(typeof onMessage, 'function');
 
     onMessage({ op: 'bind', epoch: 1 });
-    const body = types.PlayerSceneLoginRequest.encode(types.PlayerSceneLoginRequest.fromObject({ global_scene_id: 3 })).finish();
+    const body = types.PlayerSceneLoginRequest.encode(types.PlayerSceneLoginRequest.fromObject({ global_scene_id: requestedScene })).finish();
     onMessage({
         op: 'request',
         id: 1,
@@ -82,11 +82,27 @@ test('gateway worker accepts restaurant scene 3 login snapshot', async () => {
     assert.equal(state.globalSceneId, 3);
 });
 
-test('gateway worker rejects restaurant scene 3 login without restaurant snapshot', async () => {
-    const { messages } = await createWorker({
+test('gateway worker accepts restaurant scene 3 login without restaurant snapshot', async () => {
+    const { messages, state } = await createWorker({
         global_scene_id: 3,
         farm_scene_ext_data: Buffer.from([8, 1]),
     });
+    const result = messages.find(message => message.id === 1);
+    assert.ok(result, 'worker should reply to scene login request');
+    assert.equal(result.ok, true, result.error?.message);
+    assert.equal(state.globalSceneId, 3);
+});
+
+test('gateway worker rejects restaurant scene 3 login when scene id mismatches', async () => {
+    const { messages } = await createWorker({ global_scene_id: 1 });
+    const result = messages.find(message => message.id === 1);
+    assert.ok(result, 'worker should reply to scene login request');
+    assert.equal(result.ok, false);
+    assert.match(result.error?.message || '', /游戏场景登录回包不完整/);
+});
+
+test('gateway worker still rejects farm scene 1 login without snapshot', async () => {
+    const { messages } = await createWorker({ global_scene_id: 1 }, 1);
     const result = messages.find(message => message.id === 1);
     assert.ok(result, 'worker should reply to scene login request');
     assert.equal(result.ok, false);
