@@ -5,6 +5,18 @@ const { readSnapshot } = require('./state');
 const model = require('./model');
 const { log } = require('../../utils/utils');
 
+/**
+ * 餐厅摆放类道具 → 官方 config/ItemUseConfig 的 use_config_id。
+ * 6021 大麦 / 6022 满堂红 / 6023 彩蝶迎宾，官方 scene 为「自己或好友餐厅」，
+ * 效果为「放置互动道具」（摆花，可提升亲密度）。
+ * 缺这个 id 服务端会返回 1020001「网络繁忙」，实际是参数不匹配。
+ */
+const RESTAURANT_DECOR_USE_CONFIG: Record<number, number> = {
+    6021: 602106,
+    6022: 602206,
+    6023: 602306,
+};
+
 const LABELS: Record<string, string> = {
     create: '餐厅开张',
     rename: '修改餐厅名称',
@@ -81,7 +93,27 @@ function logEvent(event: string, message: string): void {
     } catch { /* 日志失败不影响操作结果 */ }
 }
 
-function normalizePlacementUpdates(raw: any): any[] {
+function packedUint32(ids: number[]): Buffer {
+    const bytes: number[] = [];
+    for (const id of ids) {
+        let n = Number(id) >>> 0;
+        while (n > 127) {
+            bytes.push((n & 127) | 128);
+            n >>>= 7;
+        }
+        bytes.push(n);
+    }
+    return Buffer.from(bytes);
+}
+
+function normalizeRemovedInstanceIds(raw: any): number[] {
+    if (!Array.isArray(raw) || !raw.length) return [];
+    if (raw.length > 80) throw error('RESTAURANT_INVALID_INPUT', '一次最多回收 80 件家具');
+    return raw.map((value: any) => intValue(value, '家具实例', 1, 2147483647))
+        .filter((v: number, i: number, arr: number[]) => arr.indexOf(v) === i);
+}
+
+function normalizePlacementUpdates(raw: any, requireInstance = false): any[] {
     if (!Array.isArray(raw) || !raw.length) throw error('RESTAURANT_INVALID_INPUT', '请先选择要摆放的家具');
     if (raw.length > 80) throw error('RESTAURANT_INVALID_INPUT', '一次最多保存 80 个家具位置');
     return raw.map((item: any) => {
@@ -98,11 +130,29 @@ function normalizePlacementUpdates(raw: any): any[] {
         const placed: any = { placement };
         if (instanceId !== undefined && instanceId !== null && instanceId !== '' && Number(instanceId) > 0) {
             placed.instance_id = intValue(instanceId, '家具实例', 1, 2147483647);
+        } else if (requireInstance) {
+            throw error('RESTAURANT_INVALID_INPUT', '移动家具缺少家具实例编号');
         } else {
             placed.item_id = intValue(itemId, '家具编号', 1);
         }
+        const skinRaw = item?.skinId ?? item?.skin_id ?? item?.skin?.skin_id;
+        if (skinRaw !== undefined && skinRaw !== null && skinRaw !== '' && Number(skinRaw) > 0) {
+            placed.skin = { skin_id: intValue(skinRaw, '皮肤编号', 1) };
+        }
         return placed;
     });
+}
+
+function normalizeLayoutChange(payload: any): { change: any, added: number, updated: number, removed: number } {
+    const addedRaw = payload.added ?? payload.placements ?? [];
+    const updatedRaw = payload.updated ?? [];
+    const removed = normalizeRemovedInstanceIds(payload.removedInstanceIds ?? payload.removed_instance_ids ?? payload.removed ?? []);
+    const added = Array.isArray(addedRaw) && addedRaw.length ? normalizePlacementUpdates(addedRaw) : [];
+    const updated = Array.isArray(updatedRaw) && updatedRaw.length ? normalizePlacementUpdates(updatedRaw, true) : [];
+    if (!added.length && !updated.length && !removed.length) {
+        throw error('RESTAURANT_INVALID_INPUT', '请先调整要保存的家具布局');
+    }
+    return { change: { added, updated, removed_instance_ids: packedUint32(removed) }, added: added.length, updated: updated.length, removed: removed.length };
 }
 
 async function operate(action: string, input: any = {}): Promise<any> {
@@ -440,11 +490,24 @@ async function operate(action: string, input: any = {}): Promise<any> {
             const request: any = { host_gid: gid, dish_id: recipeId };
             const hostType = Number(payload.hostType ?? payload.host_type ?? 0);
             if (Number.isSafeInteger(hostType) && hostType > 0) request.host_type = hostType;
-            const reply = await rpc('dispatchStudy', request, true);
+            // 派遣偷师要求处于对方餐厅场景内；「查看餐厅」读取完即离场，因此这里独立进出对方场景。
+            const host = { host_gid: gid, global_scene_id: 3 };
+            await rpc('enterFriend', { ...host, reason: 2 }, true);
+            let reply: any;
+            let leaveError = '';
+            try {
+                reply = await rpc('dispatchStudy', request, true);
+            } finally {
+                try {
+                    await rpc('leaveFriend', host, true);
+                } catch (cause: any) {
+                    leaveError = String(cause?.message || cause || '离开好友餐厅失败');
+                }
+            }
             const cost = reply.preview?.max_tuition ? model.mapItemChanges([reply.preview.max_tuition])[0] : null;
             if (cost) costs = [cost];
             const sec = model.num(reply.preview?.plan_study_sec);
-            notice = `已开始偷师 ${model.dishName(recipeId)}${sec ? `（约 ${Math.ceil(sec / 60)} 分钟）` : ''}${cost ? `，预计消耗 ${cost.name} ×${cost.amount}` : ''}`;
+            notice = `已开始偷师 ${model.dishName(recipeId)}${sec ? `（约 ${Math.ceil(sec / 60)} 分钟）` : ''}${cost ? `，预计消耗 ${cost.name} ×${cost.amount}` : ''}${leaveError ? `；离开好友餐厅失败：${leaveError}` : ''}`;
             event = 'restaurant_study_dispatch';
             completed = 1;
             break;
@@ -491,18 +554,19 @@ async function operate(action: string, input: any = {}): Promise<any> {
             return { status: 'confirmed', visit, notice, refreshRequired: false, completed: 1 };
         }
         case 'previewLayout': {
-            const placements = normalizePlacementUpdates(payload.placements);
-            const reply = await rpc('previewLayout', { change: { added: placements, removed_instance_ids: Buffer.alloc(0) } }, true);
+            const normalized = normalizeLayoutChange(payload);
+            const reply = await rpc('previewLayout', { change: normalized.change }, true);
             layoutPreview = model.mapLayoutPreview(reply);
             return { status: 'confirmed', layoutPreview, notice: '已计算装修评分与消耗', refreshRequired: false };
         }
         case 'saveLayout': {
-            const placements = normalizePlacementUpdates(payload.placements);
-            const reply = await rpc('saveLayout', { change: { added: placements, removed_instance_ids: Buffer.alloc(0) } }, true);
+            const normalized = normalizeLayoutChange(payload);
+            const reply = await rpc('saveLayout', { change: normalized.change }, true);
             costs = model.mapItemChanges(reply?.costs || []);
-            notice = `装修已保存，共摆放 ${placements.length} 件${costs.length ? `，消耗 ${costText(costs)}` : ''}`;
+            const moved = normalized.updated + normalized.added;
+            notice = `装修已保存：${moved} 件家具${normalized.removed ? `，回收 ${normalized.removed} 件` : ''}${costs.length ? `，消耗 ${costText(costs)}` : ''}`;
             event = 'restaurant_layout_save';
-            completed = placements.length;
+            completed = moved + normalized.removed;
             break;
         }
         case 'buyMallGoods': {
@@ -534,8 +598,12 @@ async function operate(action: string, input: any = {}): Promise<any> {
                 throw error('RESTAURANT_PRICE_CHANGED', '商品不再免费');
             if (payload.expectedPrice && (product.isFree || product.price?.itemId !== payload.expectedPrice.id ||
                 product.price?.count !== payload.expectedPrice.count || product.adOnly || product.share?.shareOnly ||
-                product.rewards?.length !== 1 || product.rewards[0].itemId !== payload.expectedPrice.item ||
-                product.rewards[0].amount !== 1))
+                // 默认沿用上游的严格判定（单一奖励且份数为 1）；只有调用方显式声明 matchAnyAmount 时才放宽为
+                // 「奖励里命中目标道具即可」，供自动购买多份装（如「10 份小份外卖」）使用，手动购买等既有路径不受影响。
+                (payload.expectedPrice.matchAnyAmount
+                    ? !(product.rewards || []).some((r: any) => Number(r?.itemId) === Number(payload.expectedPrice.item))
+                    : product.rewards?.length !== 1 || product.rewards[0].itemId !== payload.expectedPrice.item ||
+                      product.rewards[0].amount !== 1)))
                 throw error('RESTAURANT_PRICE_CHANGED', '外卖价格或购买条件已变化');
             if (product.isFree) buyNum = 1;
             if (product.remaining !== null && buyNum > product.remaining) {
@@ -745,17 +813,61 @@ async function operate(action: string, input: any = {}): Promise<any> {
                     }
                 }
                 if (!reply) throw lastError;
+            } else if (RESTAURANT_DECOR_USE_CONFIG[itemId]) {
+                // 餐厅摆放类道具（大麦 / 满堂红 / 彩蝶迎宾）：官方 config/ItemUseConfig 的
+                // use_config_id 分别是 602106 / 602206 / 602306（scene=自己或好友餐厅）。
+                // 少了这个 id 服务端会返回 1020001「网络繁忙」，但实际是参数不匹配。
+                const decorConfigId = RESTAURANT_DECOR_USE_CONFIG[itemId];
+                const { getUserState } = require('../../utils/network');
+                const selfGid = String(getUserState()?.gid || '');
+                // 摆花需要背包条目的 uid，否则报 1000020 请求参数错误。
+                if (!useInput.item.uid) {
+                    const bagReply = await rpc('bag', { global_scene_id: 3 });
+                    const stack = [...(bagReply?.physical_items || []), ...(bagReply?.virtual_items || [])]
+                        .find((x: any) => model.num(x.id ?? x.item_id) === itemId);
+                    if (stack?.uid !== undefined && stack?.uid !== null && String(stack.uid).trim())
+                        useInput.item.uid = String(stack.uid).trim();
+                }
+                const decorUid = useInput.item.uid;
+                const decorCandidates = [
+                    decorUid ? { item: { id: itemId, uid: decorUid, count }, target: { host_gid: selfGid, use_config_id: decorConfigId } } : null,
+                    decorUid ? { item: { id: itemId, uid: decorUid, count }, target: { use_config_id: decorConfigId } } : null,
+                    { item: { id: itemId, count }, target: { host_gid: selfGid, use_config_id: decorConfigId } },
+                    { item: { id: itemId, count }, target: { use_config_id: decorConfigId } },
+                ].filter(Boolean) as any[];
+                let decorError: any = null;
+                for (const candidate of decorCandidates) {
+                    try {
+                        reply = await rpc('useItem', candidate, true);
+                        break;
+                    } catch (cause: any) {
+                        decorError = cause;
+                        const msg = String(cause?.message || cause || '');
+                        // 只有「参数错误」这类可纠正的错误才继续换组合，其它错误直接抛。
+                        if (!msg.includes('1000020') && !msg.includes('1020001')) throw cause;
+                    }
+                }
+                if (!reply) throw decorError;
             } else {
                 reply = await rpc('useItem', useInput, true);
             }
             const used = (reply?.used_items || []).reduce((sum: number, it: any) => sum + model.num(it?.count), 0);
-            if (used < count && !(reply?.items || []).length && !(reply?.random_pack?.packs || []).length) {
+            // 官方 UseReply.restaurant.social_items：摆放类道具成功后会带上刚摆上的社交物品。
+            const placedSocialItems = (reply?.restaurant?.social_items || []) as any[];
+            if (used < count
+                && !(reply?.items || []).length
+                && !(reply?.random_pack?.packs || []).length
+                && !placedSocialItems.length) {
                 throw error('RESTAURANT_ITEM_USE_UNCONFIRMED', '道具使用回包未确认消耗');
             }
             costs = [{ itemId, name: model.itemName(itemId), amount: -Math.max(used, count) }];
             rewards = mergeRewards(model.mapItemChanges(reply?.items || []));
             completed = Math.max(used, count);
-            notice = `已使用${model.itemName(itemId)} ×${completed}${rewards.length ? `，获得 ${rewards.map((r: any) => `${r.name} ×${r.amount}`).join('、')}` : ''}`;
+            if (placedSocialItems.length) {
+                notice = `已在餐厅摆放${model.itemName(itemId)} ×${placedSocialItems.length}`;
+            } else {
+                notice = `已使用${model.itemName(itemId)} ×${completed}${rewards.length ? `，获得 ${rewards.map((r: any) => `${r.name} ×${r.amount}`).join('、')}` : ''}`;
+            }
             event = 'restaurant_use_item';
             break;
         }

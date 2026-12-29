@@ -6,6 +6,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { useRoute } from 'vue-router'
 import api, { getApiErrorMessage } from '@/api'
 import PageTabs from '@/components/PageTabs.vue'
+import RestaurantDecorRoom from '@/components/RestaurantDecorRoom.vue'
 import RestaurantTaskPanel from '@/components/RestaurantTaskPanel.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import RunLogCard from '@/components/RunLogCard.vue'
@@ -29,13 +30,14 @@ const TABS: SectionTab[] = [
   { key: 'activity', label: '活动', icon: 'i-carbon-gift', path: '/restaurant/activity' },
   { key: 'opening', label: '开业大吉', icon: 'i-carbon-gift', path: '/restaurant/opening' },
   { key: 'battlePass', label: '爆单计划', icon: 'i-carbon-growth', path: '/restaurant/battlepass' },
+  { key: 'tasks', label: '任务', icon: 'i-carbon-task', path: '/restaurant/tasks' },
 ]
 // 顶栏菜单只在个人页面展示，概览页不显示顶栏；活动只在活动页体现。
 // 个人页顶栏参考牧场「我的任务」布局：个人 / 我的任务 / 菜谱 / 仓库 / 商城 / 工作 / 好友。
 const PERSONAL_TABS: SectionTab[] = [
-  ...TABS.filter(tab => !['overview', 'activity', 'opening', 'battlePass'].includes(tab.key)).slice(0, 1),
+  ...TABS.filter(tab => !['overview', 'activity', 'opening', 'battlePass', 'tasks'].includes(tab.key)).slice(0, 1),
   { key: 'myTasks', label: '我的任务', icon: 'i-carbon-task', path: '/restaurant/personal' },
-  ...TABS.filter(tab => !['overview', 'activity', 'opening', 'battlePass'].includes(tab.key)).slice(1),
+  ...TABS.filter(tab => !['overview', 'activity', 'opening', 'battlePass', 'tasks'].includes(tab.key)).slice(1),
 ]
 
 const CATALOG: any = catalogData
@@ -120,7 +122,6 @@ watch(decorTab, () => {
   buildCategory.value = '全部'
   selectedFurniture.value = null
 })
-const placementForm = reactive({ zoneId: 102, x: 8, y: 8, direction: 1 })
 const trialSelections = reactive<Record<number, number[]>>({})
 const mallSlot = ref<number>(8)
 const mallQuantities = reactive<Record<number, string>>({})
@@ -859,28 +860,6 @@ function dispatchStudy(candidate: any) {
 }
 function chooseFurniture(item: any) {
   selectedFurniture.value = item
-  const zoneId = item.category === '墙饰' ? 106 : 102
-  placementForm.zoneId = zoneId
-  placementForm.direction = item.category === '墙饰' ? 2 : 1
-  const cols = Math.max(4, Math.min(20, Number(state.value?.expansion?.x || 14)))
-  const rows = Math.max(4, Math.min(20, Number(state.value?.expansion?.y || 14)))
-  const occupied = new Set((state.value?.layout?.placements || [])
-    .filter((p: any) => Number(p.pos?.zoneId || p.pos?.category) === zoneId)
-    .map((p: any) => `${Number(p.pos?.x)}:${Number(p.pos?.y)}`))
-  let found = false
-  for (let y = 1; y <= rows && !found; y++) {
-    for (let x = 1; x <= cols && !found; x++) {
-      if (!occupied.has(`${x}:${y}`)) {
-        placementForm.x = x
-        placementForm.y = y
-        found = true
-      }
-    }
-  }
-  if (!found) {
-    placementForm.x = 1
-    placementForm.y = 1
-  }
   restaurant.clearLayoutPreview()
 }
 function isBuildLocked(item: any): boolean {
@@ -895,32 +874,13 @@ function lockText(item: any): string {
     need.push(`装修 Lv.${item.unlockDecorLevel}`)
   return need.join(' · ') || '已解锁'
 }
-function placementPayload() {
-  if (!selectedFurniture.value)
-    return []
-  return [{
-    furnitureCfgId: selectedFurniture.value.furnitureCfgId,
-    pos: {
-      zoneId: Number(placementForm.zoneId),
-      x: Number(placementForm.x),
-      y: Number(placementForm.y),
-      direction: Number(placementForm.direction),
-    },
-  }]
+async function previewDecor(payload: any) {
+  await act('previewLayout', payload)
 }
-function previewLayout() {
-  if (!selectedFurniture.value) {
-    toast.warning('请先在上方家具目录中选择一件家具')
-    return
-  }
-  void act('previewLayout', { placements: placementPayload() })
-}
-function saveLayout() {
-  if (!selectedFurniture.value) {
-    toast.warning('请先在上方家具目录中选择一件家具')
-    return
-  }
-  void act('saveLayout', { placements: placementPayload() })
+async function saveDecor(payload: any) {
+  const result = await act('saveLayout', payload)
+  if (result)
+    await reload()
 }
 
 function fmt(value: unknown): string {
@@ -1360,6 +1320,11 @@ function markImageFailed(key: string) {
 
         </template>
 
+        <!-- 任务：成长任务 / 每日任务列表与领取 -->
+        <template v-else-if="activeSection === 'tasks'">
+          <RestaurantTaskPanel @changed="reload" />
+        </template>
+
         <!-- 我的任务：与牧场个人页「我的任务」一致，每日礼包与任务 / 成长任务 -->
         <template v-else-if="activeSection === 'myTasks'">
           <RestaurantTaskPanel @changed="reload" />
@@ -1482,6 +1447,19 @@ function markImageFailed(key: string) {
               </div>
             </div>
             <div v-if="state.buildError" class="rest-inline-error">家具目录读取失败：{{ state.buildError }}</div>
+            <RestaurantDecorRoom
+              :placements="state.layout?.placements || []"
+              :owned="state.build?.owned || []"
+              :expansion="state.expansion"
+              :busy="busy"
+              :layout-preview="layoutPreview"
+              :pending-item="selectedFurniture"
+              :mode="decorTab"
+              @preview="previewDecor"
+              @save="saveDecor"
+              @clear-pending="selectedFurniture = null"
+              @clear-preview="restaurant.clearLayoutPreview()"
+            />
             <div class="filter-bar">
               <button
                 v-for="category in ['全部', '基础设施', '摆件', '墙饰', '地毯']"
@@ -1513,34 +1491,15 @@ function markImageFailed(key: string) {
               </div>
             </div>
 
-            <div v-if="selectedFurniture" class="placement-panel">
-              <div class="placement-panel__head">
-                <div class="rest-row__dish">
-                  <img v-if="selectedFurniture.hasIcon" class="dish-icon dish-icon--sm" :src="selectedFurniture.furnitureIcon" :alt="selectedFurniture.name || selectedFurniture.furnitureType">
-                  <div>
-                    <b>摆放 {{ selectedFurniture.name || selectedFurniture.furnitureType }}</b>
-                    <div class="rest-muted-text">{{ selectedFurniture.category }} · 基础价 {{ fmt(selectedFurniture.price) }} 美食金币</div>
-                  </div>
+            <div v-if="selectedFurniture?.isSkin" class="skin-selection-tip">
+              <div class="rest-row__dish">
+                <img v-if="selectedFurniture.hasIcon" class="dish-icon dish-icon--sm" :src="selectedFurniture.furnitureIcon" :alt="selectedFurniture.name || selectedFurniture.furnitureType">
+                <div>
+                  <b>换肤：{{ selectedFurniture.name || selectedFurniture.furnitureType }}</b>
+                  <div class="rest-muted-text">{{ selectedFurniture.category }} · 在房间中点击高亮的同款家具即可应用，支持拖动调整位置</div>
                 </div>
-                <button type="button" class="link-btn" @click="selectedFurniture = null">取消选择</button>
               </div>
-              <div class="placement-form">
-                <label><span>区域 zoneId</span><input v-model.number="placementForm.zoneId" type="number" min="1" max="999"></label>
-                <label><span>X 坐标</span><input v-model.number="placementForm.x" type="number" min="0" max="99"></label>
-                <label><span>Y 坐标</span><input v-model.number="placementForm.y" type="number" min="0" max="99"></label>
-                <label><span>朝向</span><input v-model.number="placementForm.direction" type="number" min="0" max="9"></label>
-              </div>
-              <div class="rest-actions">
-                <NButton size="small" :loading="busy" @click="previewLayout">预览评分与消耗</NButton>
-                <NButton size="small" type="primary" :loading="busy" @click="saveLayout">保存布局</NButton>
-              </div>
-              <div v-if="layoutPreview" class="preview-box">
-                <b>预览结果</b>
-                <div v-if="layoutPreview.decorChange" class="rest-muted-text">评分 {{ layoutPreview.decorChange.oldScore }} → {{ layoutPreview.decorChange.newScore }} {{ layoutPreview.decorChange.newDecorLevel !== layoutPreview.decorChange.oldDecorLevel ? `· 装修等级 ${layoutPreview.decorChange.oldDecorLevel} → ${layoutPreview.decorChange.newDecorLevel}` : '' }}</div>
-                <div v-if="layoutPreview.costs?.length" class="rest-muted-text">消耗：{{ layoutPreview.costs.map((c: any) => `${c.name} ×${c.amount}`).join('、') }}</div>
-                <div v-else-if="layoutPreview.cost" class="rest-muted-text">消耗：{{ layoutPreview.cost.name }} ×{{ layoutPreview.cost.amount }}</div>
-                <div v-else class="rest-muted-text">本次摆放无需额外消耗</div>
-              </div>
+              <button type="button" class="link-btn" @click="selectedFurniture = null">取消选择</button>
             </div>
           </section>
         </template>
@@ -2289,6 +2248,7 @@ function markImageFailed(key: string) {
 .build-item__body b { font-size: 13px; }
 .build-item__body small { color: var(--rest-muted); font-weight: 400; }
 .placement-panel { display: flex; flex-direction: column; gap: 10px; margin-top: 4px; padding: 14px; border-radius: 16px; background: #fbf3e6; border: 1px dashed #e3b887; }
+.skin-selection-tip { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 4px; padding: 10px 14px; border-radius: 14px; background: #fff3e2; border: 1px dashed #e3b887; }
 .placement-panel__head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .placement-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; }
 .preview-box { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: 12px; background: #fff; font-size: 13px; }

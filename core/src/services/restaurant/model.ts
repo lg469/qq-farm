@@ -430,6 +430,7 @@ function mapLayout(layout: any): any {
                 instanceId: num(f.instance_id),
                 furnitureCfgId: itemId,
                 itemId,
+                baseId: furnitureInfo(itemId).baseId,
                 skinId,
                 level: num(f.level),
                 pos: {
@@ -715,6 +716,7 @@ function mapMallProduct(g: any, fallbackSlot: number = 0, balances: Map<number, 
     else if (share?.shareOnly && share.status !== 2) unavailableReason = '需先分享';
     else if (adOnly) unavailableReason = '需通过广告获取';
     else if (!isFree && balances && priceCount > 0) {
+        // 货币余额取自仓库资产快照；面板的货币余额同源，仓库里没有该货币即视为余额为 0。
         const balance = num(balances.get(currencyId));
         if (balance < priceCount) unavailableReason = '余额不足';
     }
@@ -769,6 +771,9 @@ function mapMallProduct(g: any, fallbackSlot: number = 0, balances: Map<number, 
         available: canBuy,
         canBuy,
         unavailableReason,
+        // 附加信息：当前货币余额与余额是否被仓库快照收录（不影响可购买判定）。
+        balance: balances ? num(balances.get(currencyId)) : null,
+        balanceKnown: !!balances && balances.has(currencyId),
     };
 }
 
@@ -917,6 +922,7 @@ function mapFurnitureItem(goods: any, reply: any, isSkin: boolean): any {
         itemCount: num(goods?.item_count),
         unlocked: !!goods?.unlocked,
         furnitureCfgId: itemId,
+        baseId: furniture.baseId,
         category: furniture.category,
         name: furniture.name,
         furnitureType: furniture.type,
