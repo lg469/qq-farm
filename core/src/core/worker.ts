@@ -18,7 +18,7 @@ const { performDailyVipGift, getVipDailyState } = require('../services/qqvip');
 const { runExclusiveAutomationTask } = require('../services/automation-lock');
 const ranchAutomation = require('../services/ranch/automation');
 const illustratedAutomation = require('../services/illustrated-automation');
-const { isRanchMarketEnabled, RANCH_MARKET_SWITCH_BY_CURRENCY } = require('../config/ranch-automation');
+const { isRanchMarketEnabled, isRanchMarketCurrencyEnabled } = require('../config/ranch-automation');
 const { createScheduler, getSchedulerRegistrySnapshot } = require('../services/scheduler');
 const { getDailyStaggerUntilMs, getDailyStaggerOffsetMs, formatStaggerDuration } = require('../services/daily-stagger');
 const { checkDailyShareStatus, getShareDailyState } = require('../services/share');
@@ -192,7 +192,8 @@ function ranchNextRunAt(): number {
 function wakeRanchMarketExchange({ id }: { id: 7002 | 1008 }): void {
     if (!loginReady) return;
     const auto = getAutomation();
-    if ((auto[RANCH_MARKET_SWITCH_BY_CURRENCY[id]] ?? auto.ranch_market_organic) !== true) return;
+    // 松果到账还要认「只买折扣」开关：否则只开它时到账不会唤醒。
+    if (!isRanchMarketEnabled(auto) || !isRanchMarketCurrencyEnabled(auto, id)) return;
     ranchAutomation.requestMarketCheck();
     scheduleUnifiedNextTick();
 }
@@ -629,6 +630,7 @@ function startBusinessLoops(): void {
     startRareShopTimer();
     startSolarCalendarTimer();
     startQingMeiTimer();
+    startRestaurantAutomationTimer();
     startCloseFriendTimer(workerScheduler, () => loginReady);
     startTravelTimer(workerScheduler, () => loginReady);
     startPetCareTimer(workerScheduler, () => loginReady);
@@ -760,6 +762,13 @@ function startQingMeiTimer(): void {
     }, { phaseMs: QINGMEI_CHECK_PHASE_MS });
 }
 
+function startRestaurantTimer(): void {
+    require('../services/restaurant-automation').startRestaurantTimer(workerScheduler, () => loginReady);
+}
+function startRestaurantAutomationTimer(): void {
+    startRestaurantTimer();
+}
+
 function applyRuntimeConfig(snapshot: any, syncNow: boolean = false): number {
     const rev = Number((snapshot || {}).__revision || 0);
     if (rev > 0 && rev < appliedConfigRevision) {
@@ -842,6 +851,14 @@ function applyRuntimeConfig(snapshot: any, syncNow: boolean = false): number {
                 });
             }
             startQingMeiTimer();
+            startRestaurantTimer();
+            if (prevAuto?.restaurant_auto_enabled && nextAuto.restaurant_auto_enabled) {
+                const restaurantAutoChanged = Object.keys(nextAuto).some(key => key.startsWith('restaurant_auto_')
+                    && JSON.stringify(nextAuto[key]) !== JSON.stringify(prevAuto[key]));
+                if (restaurantAutoChanged && nextAuto.restaurant_auto_enabled === true) {
+                    require('../services/restaurant-automation').scheduleRestaurantClaimPass(1000);
+                }
+            }
             startCloseFriendTimer(workerScheduler, () => loginReady);
             startTravelTimer(workerScheduler, () => loginReady);
             startPetCareTimer(workerScheduler, () => loginReady);
@@ -1231,6 +1248,11 @@ const READ_ONLY_PANEL_METHODS: ReadonlySet<string> = new Set([
     'getDailyGiftOverview',
     'getRanchState',
     'getRestaurantState',
+    'getRestaurantCareer',
+    'getRestaurantBag',
+    'getRestaurantTasks',
+    'getRestaurantAutomationReport',
+    'previewRestaurantAutomation',
     'getRanchActivityDirectorySnapshot',
     'getActivityDirectorySnapshot',
     'getActivityCenterSnapshot',
@@ -1297,6 +1319,27 @@ async function handleApiCall(msg: any): Promise<void> {
                     break;
                 case 'operateRestaurant':
                     result = await require('../services/restaurant').operateRestaurant(args[0], args[1] || {});
+                    break;
+                case 'getRestaurantCareer':
+                    result = await require('../services/restaurant/state').getRestaurantCareerLive();
+                    break;
+                case 'getRestaurantBag':
+                    result = await require('../services/restaurant/state').getRestaurantBagLive();
+                    break;
+                case 'getRestaurantTasks':
+                    result = await require('../services/restaurant/state').getRestaurantTasksLive();
+                    break;
+                case 'getRestaurantAutomationReport':
+                    result = await require('../services/restaurant/auto-budget').automationReport();
+                    break;
+                case 'previewRestaurantAutomation':
+                    result = await require('../services/restaurant/auto-budget').automationPreview();
+                    break;
+                case 'reviewRestaurantAutomation':
+                    result = await require('../services/restaurant/auto-budget').automationReport(args[0]);
+                    break;
+                case 'runRestaurantAutomation':
+                    result = await require('../services/restaurant-automation').runRestaurantAutomation(args[0], args[1] || {});
                     break;
                 case 'clearRanchIllustratedNew':
                     result = await require('../services/ranch/book').clearGiantBookNew();
