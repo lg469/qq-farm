@@ -386,7 +386,10 @@ async function loginGameScene(globalSceneId: number): Promise<any> {
         : globalSceneId === 3 ? scene.restaurant_scene_ext_data : scene.farm_scene_ext_data;
     // 餐厅详情由 restaurantpb 单独读取，场景 3 登录回包里的初始快照字段可能省略；
     // 只确认服务端确实切到了目标场景，不强制餐厅快照非空。
-    if (scene.global_scene_id !== globalSceneId || (globalSceneId !== 3 && !data?.length)) throw new Error('游戏场景登录回包不完整');
+    if (scene.global_scene_id !== globalSceneId || (globalSceneId !== 3 && !data?.length)) {
+        console.warn(`[场景登录] 回包不完整：请求=${globalSceneId}，回包=${scene.global_scene_id}，快照长度=${data?.length || 0}，已解锁场景=${JSON.stringify(userState.unlockedSceneIds)}`);
+        throw new Error('游戏场景登录回包不完整');
+    }
     userState.globalSceneId = globalSceneId;
     if (toNum(scene.server_time) > 0) syncServerTime(toNum(scene.server_time));
     return scene;
