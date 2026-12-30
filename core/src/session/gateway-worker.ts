@@ -76,7 +76,7 @@ async function request(id: number, owner: number, params: any) {
             const sceneData = requested === 2 ? decoded.big_farm_scene_ext_data
                 : requested === 3 ? decoded.restaurant_scene_ext_data
                 : decoded.farm_scene_ext_data;
-            // 餐厅详情由 restaurantpb 单独读取，场景 3 登录回包可省略初始快照；只校验场景 ID。
+            // 餐厅详情通过 restaurantpb 读取，服务端可能不下发 restaurant_scene_ext_data；只校验场景 ID。
             if (decoded.global_scene_id !== requested || (requested !== 3 && !sceneData?.length)) {
                 console.warn(`[场景登录] 回包不完整：请求=${requested}，回包=${decoded.global_scene_id}，快照长度=${sceneData?.length || 0}`);
                 throw new Error('游戏场景登录回包不完整');

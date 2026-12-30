@@ -85,7 +85,6 @@ test('gateway worker accepts restaurant scene 3 login snapshot', async () => {
 test('gateway worker accepts restaurant scene 3 login without restaurant snapshot', async () => {
     const { messages, state } = await createWorker({
         global_scene_id: 3,
-        farm_scene_ext_data: Buffer.from([8, 1]),
     });
     const result = messages.find(message => message.id === 1);
     assert.ok(result, 'worker should reply to scene login request');
