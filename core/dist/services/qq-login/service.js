@@ -16,10 +16,17 @@ const REQUEST_TIMEOUT_MS = 120_000;
 // 二维码刷新/获取必须快速失败：NapCat 核心卡住时 120s 超时会把扫码任务吊死，
 // 同时让扫码锁一直不释放，supervisor 连二维码导出都会被跳过。
 const QR_REQUEST_TIMEOUT_MS = 20_000;
+// NapCat 重启内核时 WebUI 会短暂断开连接；登录凭证获取要能扛过这段瞬断。
+const WEBUI_LOGIN_TIMEOUT_MS = 15_000;
+const WEBUI_LOGIN_RETRIES = 10;
+const WEBUI_LOGIN_RETRY_DELAY_MS = 800;
 // 扫码锁最长存活时间：进程异常退出或请求被取消时兜底释放，避免永久阻断自愈。
 const SCAN_LOCK_MAX_AGE_MS = 10 * 60_000;
 const TTL_MS = 120000;
 const TOKEN_FILE = process.env.NAPCAT_TOKEN_FILE || '/app/napcat-auth/token';
+// 独立扫码实例：主 NapCat(6099) 常驻登录两个 QQ 号，扫码取码走专用实例(6098)，
+// 两者互不干扰，做到「账号在线」与「随时可出二维码」同时成立。
+const QR_TOKEN_FILE = process.env.NAPCAT_QR_TOKEN_FILE || TOKEN_FILE;
 // 常驻 QQ 号：由部署侧（supervisor）通过 FARM_QQ_ALWAYS_ONLINE_UIN 注入。
 // NapCat 靠 webui.json:autoLoginAccount 在重启/Worker 重启后自动快登这个号，
 // 因此扫码流程收尾时绝不能把它清空——清空后 NapCat 就再也回不到常驻在线状态
@@ -36,17 +43,17 @@ const SCAN_LOCK_FILE = String(process.env.FARM_QQ_SCAN_LOCK_FILE || '').trim();
 let webUiCredential = '';
 function authToken() {
     try {
-        return fs.readFileSync(TOKEN_FILE, 'utf8').trim();
+        return fs.readFileSync(QR_TOKEN_FILE, 'utf8').trim();
     }
     catch {
         return '';
     }
 }
 function napCatEndpoint() {
-    return process.env.NAPCAT_WEBUI_URL || 'http://napcat:6099/api';
+    return process.env.NAPCAT_QR_WEBUI_URL || process.env.NAPCAT_WEBUI_URL || 'http://napcat:6099/api';
 }
 function napCatOpenAuthEndpoint() {
-    return process.env.NAPCAT_OPENAUTH_URL || 'http://napcat:6099/plugin/qq-miniapp-openauth/api';
+    return process.env.NAPCAT_QR_OPENAUTH_URL || process.env.NAPCAT_OPENAUTH_URL || 'http://napcat:6099/plugin/qq-miniapp-openauth/api';
 }
 function loginSettings() {
     const settings = store.getLoginSettings();
@@ -57,6 +64,9 @@ function loginSettings() {
 function apiUrl(endpoint, path) {
     return `${endpoint.replace(/\/+$/, '')}${path}`;
 }
+function isTransientWebUiError(message) {
+    return /socket hang up|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|502|503|bad gateway|service unavailable/i.test(message);
+}
 async function webUiLogin() {
     if (webUiCredential)
         return webUiCredential;
@@ -66,23 +76,32 @@ async function webUiLogin() {
     const hash = crypto.createHash('sha256').update(`${token}.napcat`).digest('hex');
     const endpoint = napCatEndpoint();
     console.log('[QQ Login] 尝试登录NapCat WebUI...');
-    try {
-        const response = await axios.post(apiUrl(endpoint, '/auth/login'), { hash }, {
-            timeout: REQUEST_TIMEOUT_MS,
-            validateStatus: status => status === 200,
-            headers: { 'Content-Type': 'application/json' },
-        });
-        const credential = response?.data?.data?.Credential || '';
-        if (!credential)
-            throw new Error('NapCat WebUI 登录失败');
-        webUiCredential = credential;
-        console.log('[QQ Login] WebUI登录成功');
-        return credential;
+    for (let attempt = 1; attempt <= WEBUI_LOGIN_RETRIES; attempt++) {
+        try {
+            const response = await axios.post(apiUrl(endpoint, '/auth/login'), { hash }, {
+                timeout: WEBUI_LOGIN_TIMEOUT_MS,
+                validateStatus: status => status === 200,
+                headers: { 'Content-Type': 'application/json' },
+            });
+            const credential = response?.data?.data?.Credential || '';
+            if (!credential)
+                throw new Error('NapCat WebUI 登录失败');
+            webUiCredential = credential;
+            console.log('[QQ Login] WebUI登录成功');
+            return credential;
+        }
+        catch (error) {
+            const message = String(error?.message || error);
+            if (attempt < WEBUI_LOGIN_RETRIES && isTransientWebUiError(message)) {
+                console.warn(`[QQ Login] WebUI登录瞬断 (${attempt}/${WEBUI_LOGIN_RETRIES}): ${message}`);
+                await new Promise(resolve => setTimeout(resolve, WEBUI_LOGIN_RETRY_DELAY_MS));
+                continue;
+            }
+            console.error('[QQ Login] WebUI登录失败:', message);
+            throw new Error(`NapCat WebUI 登录失败: ${message}`);
+        }
     }
-    catch (error) {
-        console.error('[QQ Login] WebUI登录失败:', error.message);
-        throw new Error(`NapCat WebUI 登录失败: ${error.message}`);
-    }
+    throw new Error('NapCat WebUI 登录失败: 重试次数耗尽');
 }
 async function requestWebUI(path, body = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
     const credential = await webUiLogin();
@@ -103,7 +122,8 @@ async function requestWebUI(path, body = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
         return normalize(data);
     }
     catch (error) {
-        if (/unauthorized|credential|凭证|认证/i.test(error.message)) {
+        if (/unauthorized|credential|凭证|认证/i.test(error.message)
+            || isTransientWebUiError(String(error.message || ''))) {
             webUiCredential = '';
         }
         throw error;
@@ -150,11 +170,11 @@ function releaseStaleScanLock() {
 async function logout() {
     const openAuthEndpoint = napCatOpenAuthEndpoint();
     const token = authToken();
-    // 清除快速登录（防止NapCat重启后恢复会话）。
-    // 但常驻号必须保留：NapCat 靠 webui.json:autoLoginAccount 在重启后自动快登它，
-    // 清空后 NapCat 会永久停在扫码空闲态，掉线也补不了 Code。
-    // 常驻号本身也不能被这个流程登出——否则下次补码时 NapCat 无会话可用。
-    await requestWebUI('/QQLogin/SetQuickLoginQQ', { uin: ALWAYS_ONLINE_UIN }).catch(() => { });
+    // 清除快速登录：扫码取码流程必须让 NapCat 停在 waiting_qrcode，
+    // 若写回常驻号，重启后会自动快登并立刻离线，导致 GetQQLoginQrcode 持续报
+    // "QRCode Get Error" 死循环。扫码成功后 adaptAfterQrLogin 会按实际扫码的号
+    // 重新写回 autoLoginAccount，补码流程也会自行 SetQuickLoginQQ，不依赖此处保留。
+    await requestWebUI('/QQLogin/SetQuickLoginQQ', { uin: '' }).catch(() => { });
     // 调用插件登出
     try {
         await axios.post(apiUrl(openAuthEndpoint, '/logout'), undefined, {
@@ -207,21 +227,35 @@ async function createLoginTask() {
     console.log('[QQ Login] 开始创建登录任务...');
     const current = globalThis._qqLoginTask;
     if (current && current.expiresAt > Date.now()) {
-        if (current.status === 'cleaning') {
-            throw new Error('上一账号正在清理 QQ 会话，请稍候');
+        // 上一账号扫码成功后会在后台登出/重启 NapCat；等待清理结束再开新扫码，
+        // 避免立刻点扫码撞上 WebUI 重启窗口。
+        if (current.status === 'cleaning' && current.cleanupPromise) {
+            await Promise.race([
+                current.cleanupPromise,
+                new Promise(resolve => setTimeout(resolve, 12_000)),
+            ]);
         }
-        if (current.status === 'cleanup_failed') {
-            // 清理失败的任务，重启NapCat后重试
-            await resetNapcat();
+        const latest = globalThis._qqLoginTask;
+        if (latest && latest.expiresAt > Date.now()) {
+            if (latest.status === 'cleaning') {
+                throw new Error('上一账号正在清理 QQ 会话，请稍候');
+            }
+            if (latest.status === 'cleanup_failed') {
+                // 清理失败的任务，重启NapCat后重试
+                await resetNapcat();
+            }
+            else {
+                // 返回现有任务
+                return taskPublic(latest);
+            }
         }
-        else {
-            // 返回现有任务
-            return taskPublic(current);
-        }
+        if (latest)
+            delete globalThis._qqLoginTask;
     }
-    // 上一个任务已过期：先清掉，避免旧任务残留卡住新扫码
-    if (current)
+    else if (current) {
+        // 上一个任务已过期：先清掉，避免旧任务残留卡住新扫码
         delete globalThis._qqLoginTask;
+    }
     // 清除旧的credential
     webUiCredential = '';
     // 上锁：扫码期间 supervisor 不要抢登，避免两方同时操作同一登录态
@@ -379,7 +413,19 @@ async function getMiniappCode(taskId) {
     // 登出NapCat临时会话，节省资源并避免QQ异地登录被封
     // 但常驻号不能登出：它必须保持在线，否则掉线时既没有会话签 Code，
     // NapCat 也会因为 autoLoginAccount 被清空而永久停在扫码空闲态。
-    if (scannedUin && (scannedUin === ALWAYS_ONLINE_UIN || AUTO_QUICK_LOGIN_UINS.includes(scannedUin))) {
+    if (process.env.NAPCAT_QR_WEBUI_URL) {
+        // 独立扫码实例不常驻登录：签完 Code 立刻登出回到 waiting_qrcode，
+        // 保证面板随时点开「QQ扫码登录」都能立刻出码，且不影响主实例在线会话。
+        console.log('[QQ Login] 独立扫码实例：授权码获取成功，登出回到 waiting_qrcode');
+        task.status = 'cleaning';
+        task.cleanupPromise = logout()
+            .catch((error) => {
+            task.status = 'cleanup_failed';
+            console.error('[QQ Login] 登出失败:', error.message);
+        })
+            .finally(() => releaseScanLock());
+    }
+    else if (scannedUin && (scannedUin === ALWAYS_ONLINE_UIN || AUTO_QUICK_LOGIN_UINS.includes(scannedUin))) {
         console.log('[QQ Login] 授权码获取成功，保留常驻号会话:', scannedUin);
         // 只确保 autoLoginAccount 指向刚登录的号，绝不登出
         await requestWebUI('/QQLogin/SetQuickLoginQQ', { uin: scannedUin }).catch(() => { });
