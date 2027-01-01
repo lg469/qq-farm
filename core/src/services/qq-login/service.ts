@@ -12,6 +12,10 @@ const REQUEST_TIMEOUT_MS = 120_000;
 // 二维码刷新/获取必须快速失败：NapCat 核心卡住时 120s 超时会把扫码任务吊死，
 // 同时让扫码锁一直不释放，supervisor 连二维码导出都会被跳过。
 const QR_REQUEST_TIMEOUT_MS = 20_000;
+// NapCat 重启内核时 WebUI 会短暂断开连接；登录凭证获取要能扛过这段瞬断。
+const WEBUI_LOGIN_TIMEOUT_MS = 15_000;
+const WEBUI_LOGIN_RETRIES = 10;
+const WEBUI_LOGIN_RETRY_DELAY_MS = 800;
 // 扫码锁最长存活时间：进程异常退出或请求被取消时兜底释放，避免永久阻断自愈。
 const SCAN_LOCK_MAX_AGE_MS = 10 * 60_000;
 const TTL_MS = 120000;
@@ -90,32 +94,45 @@ function apiUrl(endpoint: string, path: string): string {
     return `${endpoint.replace(/\/+$/, '')}${path}`;
 }
 
+function isTransientWebUiError(message: string): boolean {
+    return /socket hang up|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|502|503|bad gateway|service unavailable/i.test(message);
+}
+
 async function webUiLogin(): Promise<string> {
     if (webUiCredential) return webUiCredential;
-    
+
     const token = authToken();
     if (!token) throw new Error('NapCat Token 文件不存在或为空');
-    
+
     const hash = crypto.createHash('sha256').update(`${token}.napcat`).digest('hex');
     const endpoint = napCatEndpoint();
-    
+
     console.log('[QQ Login] 尝试登录NapCat WebUI...');
-    
-    try {
-        const response = await axios.post(apiUrl(endpoint, '/auth/login'), { hash }, {
-            timeout: REQUEST_TIMEOUT_MS,
-            validateStatus: status => status === 200,
-            headers: { 'Content-Type': 'application/json' },
-        });
-        const credential = response?.data?.data?.Credential || '';
-        if (!credential) throw new Error('NapCat WebUI 登录失败');
-        webUiCredential = credential;
-        console.log('[QQ Login] WebUI登录成功');
-        return credential;
-    } catch (error: any) {
-        console.error('[QQ Login] WebUI登录失败:', error.message);
-        throw new Error(`NapCat WebUI 登录失败: ${error.message}`);
+
+    for (let attempt = 1; attempt <= WEBUI_LOGIN_RETRIES; attempt++) {
+        try {
+            const response = await axios.post(apiUrl(endpoint, '/auth/login'), { hash }, {
+                timeout: WEBUI_LOGIN_TIMEOUT_MS,
+                validateStatus: status => status === 200,
+                headers: { 'Content-Type': 'application/json' },
+            });
+            const credential = response?.data?.data?.Credential || '';
+            if (!credential) throw new Error('NapCat WebUI 登录失败');
+            webUiCredential = credential;
+            console.log('[QQ Login] WebUI登录成功');
+            return credential;
+        } catch (error: any) {
+            const message = String(error?.message || error);
+            if (attempt < WEBUI_LOGIN_RETRIES && isTransientWebUiError(message)) {
+                console.warn(`[QQ Login] WebUI登录瞬断 (${attempt}/${WEBUI_LOGIN_RETRIES}): ${message}`);
+                await new Promise(resolve => setTimeout(resolve, WEBUI_LOGIN_RETRY_DELAY_MS));
+                continue;
+            }
+            console.error('[QQ Login] WebUI登录失败:', message);
+            throw new Error(`NapCat WebUI 登录失败: ${message}`);
+        }
     }
+    throw new Error('NapCat WebUI 登录失败: 重试次数耗尽');
 }
 
 async function requestWebUI(path: string, body: any = {}, timeoutMs = REQUEST_TIMEOUT_MS): Promise<any> {
@@ -136,7 +153,8 @@ async function requestWebUI(path: string, body: any = {}, timeoutMs = REQUEST_TI
         }
         return normalize(data);
     } catch (error: any) {
-        if (/unauthorized|credential|凭证|认证/i.test(error.message)) {
+        if (/unauthorized|credential|凭证|认证/i.test(error.message)
+            || isTransientWebUiError(String(error.message || ''))) {
             webUiCredential = '';
         }
         throw error;
@@ -231,19 +249,32 @@ async function createLoginTask(): Promise<QqLoginTask> {
 
     const current = globalThis._qqLoginTask;
     if (current && current.expiresAt > Date.now()) {
-        if (current.status === 'cleaning') {
-            throw new Error('上一账号正在清理 QQ 会话，请稍候');
+        // 上一账号扫码成功后会在后台登出/重启 NapCat；等待清理结束再开新扫码，
+        // 避免立刻点扫码撞上 WebUI 重启窗口。
+        if (current.status === 'cleaning' && current.cleanupPromise) {
+            await Promise.race([
+                current.cleanupPromise,
+                new Promise(resolve => setTimeout(resolve, 12_000)),
+            ]);
         }
-        if (current.status === 'cleanup_failed') {
-            // 清理失败的任务，重启NapCat后重试
-            await resetNapcat();
-        } else {
-            // 返回现有任务
-            return taskPublic(current);
+        const latest = globalThis._qqLoginTask;
+        if (latest && latest.expiresAt > Date.now()) {
+            if (latest.status === 'cleaning') {
+                throw new Error('上一账号正在清理 QQ 会话，请稍候');
+            }
+            if (latest.status === 'cleanup_failed') {
+                // 清理失败的任务，重启NapCat后重试
+                await resetNapcat();
+            } else {
+                // 返回现有任务
+                return taskPublic(latest);
+            }
         }
+        if (latest) delete globalThis._qqLoginTask;
+    } else if (current) {
+        // 上一个任务已过期：先清掉，避免旧任务残留卡住新扫码
+        delete globalThis._qqLoginTask;
     }
-    // 上一个任务已过期：先清掉，避免旧任务残留卡住新扫码
-    if (current) delete globalThis._qqLoginTask;
 
     // 清除旧的credential
     webUiCredential = '';
