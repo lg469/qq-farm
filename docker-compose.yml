@@ -65,7 +65,7 @@ services:
       context: .
       dockerfile: napcat/Dockerfile
       args:
-        NAPCAT_IMAGE: ${NAPCAT_IMAGE:-fanstudio2077/napcat-docker:v4.18.1}
+        NAPCAT_IMAGE: ${NAPCAT_IMAGE:-superen7527/napcat-docker:v4.18.42}
     image: qq-farm-napcat:latest
     container_name: qq-farm-napcat
     hostname: ${NAPCAT_DEVICE_NAME:-QQ-Farm-NapCat}
