@@ -22,11 +22,15 @@ mkdir -p /app/napcat/plugins
 cp -a /opt/qq-farm-bot/qq-miniapp-openauth /app/napcat/plugins/
 
 if ! grep -Fq '"qq-miniapp-openauth"' /app/napcat/napcat.mjs; then
-  grep -Fq '"napcat-plugin-qce"' /app/napcat/napcat.mjs || {
+  if grep -Fq '"napcat-plugin-qce"' /app/napcat/napcat.mjs; then
+    # 新版 NapCat：插件白名单写死在 napcat.mjs，需追加插件名
+    sed -i '0,/"napcat-plugin-qce"/s//"napcat-plugin-qce",\n  "qq-miniapp-openauth"/' /app/napcat/napcat.mjs
+  elif ! grep -Fq 'plugin_init' /app/napcat/napcat.mjs; then
     echo "NapCat plugin whitelist marker not found; selected image is incompatible" >&2
     exit 1
-  }
-  sed -i '0,/"napcat-plugin-qce"/s//"napcat-plugin-qce",\n  "qq-miniapp-openauth"/' /app/napcat/napcat.mjs
+  fi
+  # 旧版 NapCat（如 v4.18.1）：通过扫描 /app/napcat/plugins 目录 + plugin_init 加载，
+  # 只要插件已复制到位且 plugins.json 已开启，无需修改 napcat.mjs。
 fi
 
 plugin_config=/app/napcat/config/plugins/qq-miniapp-openauth/config.json
