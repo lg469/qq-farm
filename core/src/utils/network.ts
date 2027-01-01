@@ -139,6 +139,42 @@ let currentConnection: ConnectionContext | null = null;
 let nextConnectionId = 1;
 let clientSeq: number = 1;
 let serverSeq: number = 0;
+
+interface SentRequestTrace {
+    seq: number;
+    method: string;
+    sentAt: number;
+    repliedAt?: number;
+    replyCode?: number;
+}
+// 最近已发出的请求轨迹：断流时直接看服务端是在哪一条请求之后停止回包。
+const RECENT_SENT_TRACE_LIMIT = 40;
+const recentSentTraces: SentRequestTrace[] = [];
+const sentTraceBySeq = new Map<number, SentRequestTrace>();
+function recordSentTrace(seq: number, method: string): void {
+    const entry: SentRequestTrace = { seq, method, sentAt: performance.now() };
+    recentSentTraces.push(entry);
+    sentTraceBySeq.set(seq, entry);
+    while (recentSentTraces.length > RECENT_SENT_TRACE_LIMIT) {
+        const removed = recentSentTraces.shift();
+        if (removed) sentTraceBySeq.delete(removed.seq);
+    }
+}
+function markTraceReplied(seq: number, errorCode: number): void {
+    const entry = sentTraceBySeq.get(seq);
+    if (!entry) return;
+    entry.repliedAt = performance.now();
+    entry.replyCode = errorCode;
+}
+function formatRecentSentRequests(limit: number = 10): string {
+    const now = performance.now();
+    if (recentSentTraces.length === 0) return 'none';
+    return recentSentTraces.slice(-limit).map(entry => {
+        const waited = ((entry.repliedAt ?? now) - entry.sentAt) / 1000;
+        if (entry.repliedAt === undefined) return `${entry.method}#${entry.seq}@${waited.toFixed(1)}s未回`;
+        return `${entry.method}#${entry.seq}@${waited.toFixed(1)}s${entry.replyCode ? `!${entry.replyCode}` : ''}`;
+    }).join(', ');
+}
 const pendingCallbacks = new Map<number, PendingRequest>();
 const requestQueue: QueuedRequest[] = [];
 // Gateway 是单连接复用，并发预算与班次优先级全部集中在 utils/request-priority.ts。
@@ -378,7 +414,13 @@ function getDailyShareInfo(id: number): any {
     return state?.dateKey === dateKey ? { ...state } : { shareCount: '0', claimed: false, dateKey };
 }
 
+const MIN_SCENE_LOGIN_GAP_MS = 2000;
+let lastSceneLoginAt = 0;
 async function loginGameScene(globalSceneId: number): Promise<any> {
+    // 场景切换加最小间隔，避免餐厅/牧场在极短时间内反复切入切出被网关判定异常而静默断流。
+    const waitMs = lastSceneLoginAt + MIN_SCENE_LOGIN_GAP_MS - Date.now();
+    if (waitMs > 0) await new Promise(resolve => setTimeout(resolve, waitMs));
+    lastSceneLoginAt = Date.now();
     const body = types.PlayerSceneLoginRequest.encode({ global_scene_id: globalSceneId }).finish();
     const response = await sendMsgAsync('gamepb.globalscenepb.GlobalSceneService', 'PlayerSceneLogin', body);
     const scene = types.PlayerSceneLoginReply.decode(response.body);
@@ -470,6 +512,7 @@ async function sendMsg(context: ConnectionContext, serviceName: string, methodNa
         if (blocked) throw blocked;
         try {
             context.socket.send(encoded);
+            recordSentTrace(seq, methodName);
             hooks?.onSent?.();
         } catch (err: any) {
             if (pending) {
@@ -616,6 +659,7 @@ function handleMessage(data: Buffer): void {
         if (msgType === 2) {
             const errorCode = toNum(meta.error_code);
             const clientSeqVal = toNum(meta.client_seq);
+            markTraceReplied(clientSeqVal, errorCode);
 
             const pending = pendingCallbacks.get(clientSeqVal);
             const expectedError = !!pending && pending.expectedErrorCodes.has(errorCode);
@@ -1152,7 +1196,9 @@ function startHeartbeat(context: ConnectionContext): void {
                 '心跳',
                 `心跳未响应 (miss=${heartbeatMissCount}/${MAX_HEARTBEAT_MISSES}, `
                 + `heartbeat=${Math.round(heartbeatSilenceMs / 1000)}s, inbound=${Math.round(inboundSilenceMs / 1000)}s, `
-                + `pending=${pendingCallbacks.size}, queued=${requestQueue.length}, active=${describePendingRequests()})`,
+                + `pending=${pendingCallbacks.size}, queued=${requestQueue.length}, active=${describePendingRequests()}, `
+                + `最近出站[${formatRecentSentRequests(8)}])`,
+                { gid: userState.gid },
             );
             if (!shouldTerminateForHeartbeat(heartbeatMissCount, inboundSilenceMs)) return;
 
@@ -1174,6 +1220,8 @@ interface DisconnectDetails {
 
 function clearNetworkRuntime(reason: string): void {
     rejectAllQueuedRequests(`请求已中断: ${reason}`);
+    recentSentTraces.length = 0;
+    sentTraceBySeq.clear();
     rejectAllPendingRequests(`请求已中断: ${reason}`);
     networkScheduler.clearAll();
     lastBusinessSentMono = 0;

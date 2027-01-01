@@ -116,7 +116,7 @@ test('restaurant scene 3 login accepts replies without initial snapshot while fa
     const file = path.resolve(__dirname, '../dist/utils/network.js');
     const realRequire = createRequire(file);
     const overrides = networkOverrides();
-    const sandbox = { require: name => overrides[name] || realRequire(name), module: { exports: {} }, exports: {}, Buffer, console: { warn() {} }, process };
+    const sandbox = { require: name => overrides[name] || realRequire(name), module: { exports: {} }, exports: {}, Buffer, console: { warn() {} }, process, setTimeout, clearTimeout };
     vm.runInNewContext(`${fs.readFileSync(file, 'utf8')}
         module.exports.loginScene = (id, reply) => {
             sendMsgAsync = async () => ({ body: reply });
