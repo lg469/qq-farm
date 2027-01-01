@@ -19,12 +19,16 @@ services:
       - qq-farm-runtime:/app/runtime
       - qq-farm-data:/app/core/data
       - qq-farm-logs:/app/core/data/logs
+      - ../data/napcat/auth:/app/napcat-auth:ro
     environment:
       - TZ=${TZ:-Asia/Shanghai}
       - NODE_ENV=production
       - ADMIN_PORT=3007
       - FARM_RUNTIME_DIR=/app/runtime
       - FARM_SESSION_SOCKET=/app/runtime/session-host.sock
+      - NAPCAT_LOGIN_ENABLED=${NAPCAT_LOGIN_ENABLED:-false}
+      - NAPCAT_WEBUI_URL=http://napcat:6099/api
+      - NAPCAT_OPENAUTH_URL=http://napcat:6099/plugin/qq-miniapp-openauth/api
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://localhost:3007/api/game-version"]
       interval: 30s
@@ -54,6 +58,32 @@ services:
       interval: 5s
       timeout: 4s
       retries: 5
+
+  napcat:
+    profiles: ["napcat"]
+    build:
+      context: .
+      dockerfile: napcat/Dockerfile
+      args:
+        NAPCAT_IMAGE: ${NAPCAT_IMAGE:-mlikiowa/napcat-docker:v4.18.19}
+    image: qq-farm-napcat:latest
+    container_name: qq-farm-napcat
+    hostname: ${NAPCAT_DEVICE_NAME:-QQ-Farm-NapCat}
+    restart: unless-stopped
+    environment:
+      NAPCAT_UID: ${NAPCAT_UID:-1000}
+      NAPCAT_GID: ${NAPCAT_GID:-1000}
+    ports:
+      - "6099:6099"
+    volumes:
+      - ../data/napcat/config:/app/napcat/config
+      - ../data/napcat/QQ:/app/.config/QQ
+      - ../data/napcat/auth:/app/napcat-auth
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
   qq-farm-runtime:
