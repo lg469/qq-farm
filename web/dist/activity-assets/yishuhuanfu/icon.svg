@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="potato" x1="12" y1="10" x2="52" y2="56" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#F0A45A"/>
+      <stop offset="1" stop-color="#C26A2E"/>
+    </linearGradient>
+  </defs>
+  <circle cx="32" cy="32" r="30" fill="#FFF3E4"/>
+  <path d="M22 16c9-5 21-1 25 8 4 10-1 23-11 28-10 5-22 0-26-10-4-10 2-22 12-26Z" fill="url(#potato)"/>
+  <path d="M28 18c1-5 4-8 8-9M34 19c4-4 8-5 12-4" stroke="#4F8B54" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="24" cy="30" r="2" fill="#8E4B25" opacity=".6"/>
+  <circle cx="36" cy="38" r="2.4" fill="#8E4B25" opacity=".6"/>
+  <circle cx="29" cy="44" r="1.8" fill="#8E4B25" opacity=".6"/>
+  <path d="M20 36c2 5 6 9 11 11" stroke="#FFD9A8" stroke-width="2.5" stroke-linecap="round" opacity=".8"/>
+</svg>
